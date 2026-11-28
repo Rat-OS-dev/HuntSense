@@ -35,15 +35,15 @@ jobs:
         working-directory: desktop
       - name: Generate application icons
         run: |
-          python -m pip install --user pillow
+          python -m pip install pillow
           python -c "from PIL import Image, ImageDraw; from pathlib import Path; p=Path('desktop/src-tauri/icons'); p.mkdir(parents=True, exist_ok=True); im=Image.new('RGBA',(512,512),(15,23,42,255)); d=ImageDraw.Draw(im); d.rounded_rectangle((64,64,448,448),radius=88,fill=(30,64,175,255)); d.line((150,350,250,150,360,350),fill=(255,255,255,255),width=48,joint='curve'); im.save(p/'icon.png'); im.save(p/'icon.ico',format='ICO',sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "HuntSense Desktop ${{ github.ref_name }}"
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'desktop-v0.1.0' }}
+          releaseName: "HuntSense Desktop ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'desktop-v0.1.0' }}"
           releaseBody: "HuntSense Desktop builds for Windows and Linux."
           releaseDraft: true
           prerelease: false
