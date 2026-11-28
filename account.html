@@ -8,8 +8,8 @@
     <h2 id="desktop-heading">HuntSense Desktop</h2>
     <p id="desktop-platform">Checking your operating system…</p>
     <p>Install the desktop companion to prepare for automatic Hunt: Showdown detection and recording.</p>
-    <a id="desktop-download" class="desktop-download-link" href="https://github.com/Rat-OS-dev/HuntSense/releases/latest" target="_blank" rel="noopener">View desktop downloads</a>
-    <p class="desktop-download-note">Choose the Windows installer (.exe) or Linux package (.AppImage or .deb) on the releases page.</p>
+    <a id="desktop-download" class="desktop-download-link" href="downloads.html">Download Desktop App</a>
+    <p class="desktop-download-note">Choose the Windows or Linux installer on the download page.</p>
   </section>
   <section class="support-card" aria-labelledby="support-heading">
     <h2 id="support-heading">Customer support</h2>
@@ -30,14 +30,16 @@
   const platform = navigator.userAgentData?.platform || navigator.platform || userAgent;
   if (/Windows/i.test(platform)) {
     platformText.textContent = "Windows detected — download the .exe installer.";
-    downloadLink.textContent = "Download for Windows";
-    downloadLink.href = "https://github.com/Rat-OS-dev/HuntSense/releases/latest";
+    downloadLink.textContent = "Download Desktop App";
+    downloadLink.href = "downloads.html";
   } else if (/Linux/i.test(platform)) {
     platformText.textContent = "Linux detected — download the .AppImage or .deb package.";
-    downloadLink.textContent = "Download for Linux";
-    downloadLink.href = "https://github.com/Rat-OS-dev/HuntSense/releases/latest";
+    downloadLink.textContent = "Download Desktop App";
+    downloadLink.href = "downloads.html";
   } else {
-    platformText.textContent = "Your operating system could not be identified. Windows and Linux downloads are available.";
+    platformText.textContent = "Choose your operating system on the download page.";
+    downloadLink.textContent = "Download Desktop App";
+    downloadLink.href = "downloads.html";
   }
   const { data: { session }, error } = await supabase.auth.getSession();
   if (error || !session) window.location.replace("login.html");
