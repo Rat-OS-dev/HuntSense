@@ -4,6 +4,13 @@
 <body><main class="auth-card">
   <p><a href="index.html">← Home</a></p><h1>Your account</h1>
   <dl class="account-details"><dt>Name</dt><dd id="display-name">Loading…</dd><dt>Email</dt><dd id="email-address">Loading…</dd><dt>Password</dt><dd>•••••••• <span class="muted">(hidden for security)</span></dd></dl>
+  <section class="support-card desktop-download-card" aria-labelledby="desktop-heading">
+    <h2 id="desktop-heading">HuntSense Desktop</h2>
+    <p id="desktop-platform">Checking your operating system…</p>
+    <p>Install the desktop companion to prepare for automatic Hunt: Showdown detection and recording.</p>
+    <a id="desktop-download" class="desktop-download-link" href="https://github.com/Rat-OS-dev/HuntSense/releases/latest" target="_blank" rel="noopener">View desktop downloads</a>
+    <p class="desktop-download-note">Choose the Windows installer (.exe) or Linux package (.AppImage or .deb) on the releases page.</p>
+  </section>
   <section class="support-card" aria-labelledby="support-heading">
     <h2 id="support-heading">Customer support</h2>
     <p>Need help with HuntSense? Text our support team:</p>
@@ -17,6 +24,21 @@
 <script type="module">
   import { supabase } from "./supabase.js";
   const message = document.getElementById("message");
+  const platformText = document.getElementById("desktop-platform");
+  const downloadLink = document.getElementById("desktop-download");
+  const userAgent = navigator.userAgent || "";
+  const platform = navigator.userAgentData?.platform || navigator.platform || userAgent;
+  if (/Windows/i.test(platform)) {
+    platformText.textContent = "Windows detected — download the .exe installer.";
+    downloadLink.textContent = "Download for Windows";
+    downloadLink.href = "https://github.com/Rat-OS-dev/HuntSense/releases/latest";
+  } else if (/Linux/i.test(platform)) {
+    platformText.textContent = "Linux detected — download the .AppImage or .deb package.";
+    downloadLink.textContent = "Download for Linux";
+    downloadLink.href = "https://github.com/Rat-OS-dev/HuntSense/releases/latest";
+  } else {
+    platformText.textContent = "Your operating system could not be identified. Windows and Linux downloads are available.";
+  }
   const { data: { session }, error } = await supabase.auth.getSession();
   if (error || !session) window.location.replace("login.html");
   else {
