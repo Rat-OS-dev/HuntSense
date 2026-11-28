@@ -41,6 +41,7 @@ jobs:
             libpipewire-0.3-dev \
             libwayland-dev \
             libegl-dev \
+            libgbm-dev \
             libx11-dev \
             libxcb-randr0-dev \
             libxcb-shm0-dev \
