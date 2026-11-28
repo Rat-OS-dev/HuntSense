@@ -50,7 +50,8 @@ pub fn run() {
                             .path()
                             .app_data_dir()
                             .unwrap_or_else(|_| std::env::temp_dir().join("HuntSense"));
-                        match record_game_window(game_pid, window, &recording_dir) {
+                        let ffmpeg = bundled_ffmpeg_path(&app_handle);
+                        match record_game_window(game_pid, window, &recording_dir, &ffmpeg) {
                             Ok(path) => notify(
                                 &app_handle,
                                 "HuntSense recording saved",
@@ -77,6 +78,23 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![hunt_game_running])
         .run(tauri::generate_context!())
         .expect("error while running HuntSense Desktop");
+}
+
+
+fn bundled_ffmpeg_path(app: &tauri::AppHandle) -> std::path::PathBuf {
+    let executable = if cfg!(target_os = "windows") {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        let bundled = resource_dir.join("resources").join(executable);
+        if bundled.is_file() {
+            return bundled;
+        }
+    }
+    // Development fallback; release installers include the static binary.
+    std::path::PathBuf::from(executable)
 }
 
 fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
@@ -128,6 +146,7 @@ fn record_game_window(
     pid: Pid,
     window: Window,
     recording_dir: &std::path::Path,
+    ffmpeg_path: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
     let first_frame = window.capture_image().map_err(|e| format!("Could not capture the Hunt: Showdown window: {e}"))?;
     let width = first_frame.width();
@@ -146,7 +165,7 @@ fn record_game_window(
     let output = output_dir.join(format!("hunt-showdown-{timestamp}.mp4"));
 
     // FFmpeg reads only frames captured from the matched game window.
-    let mut encoder = Command::new("ffmpeg")
+    let mut encoder = Command::new(ffmpeg_path)
         .args([
             "-y", "-hide_banner", "-loglevel", "error",
             "-f", "rawvideo", "-pixel_format", "rgba",
@@ -160,7 +179,7 @@ fn record_game_window(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("FFmpeg was not found or could not start ({e}). Install FFmpeg and make sure it is on PATH."))?;
+        .map_err(|e| format!("The bundled FFmpeg could not start ({e}). Reinstall HuntSense or check the application files."))?;
 
     let result = stream_window_frames(pid, &window, &mut encoder, first_frame.as_raw(), width, height);
     // stream_window_frames closes FFmpeg stdin so the MP4 can be finalized.
