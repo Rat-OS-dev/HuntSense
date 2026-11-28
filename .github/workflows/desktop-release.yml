@@ -25,7 +25,26 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev pkg-config libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl wget file \
+            libxdo-dev \
+            libssl-dev \
+            librsvg2-dev \
+            libayatana-appindicator3-dev \
+            pkg-config \
+            libclang-dev \
+            libxcb1-dev \
+            libxrandr-dev \
+            libdbus-1-dev \
+            libpipewire-0.3-dev \
+            libwayland-dev \
+            libegl-dev \
+            libx11-dev \
+            libxcb-randr0-dev \
+            patchelf \
+            xdg-utils
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -41,10 +60,25 @@ jobs:
       - name: Generate application icons
         run: |
           python -m pip install pillow
-          python -c "from PIL import Image, ImageDraw; from pathlib import Path; p=Path('desktop/src-tauri/icons'); p.mkdir(parents=True, exist_ok=True); im=Image.new('RGBA',(512,512),(15,23,42,255)); d=ImageDraw.Draw(im); d.rounded_rectangle((64,64,448,448),radius=88,fill=(30,64,175,255)); d.line((150,350,250,150,360,350),fill=(255,255,255,255),width=48,joint='curve'); im.save(p/'icon.png'); im.save(p/'icon.ico',format='ICO',sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
+          python << 'EOF'
+          from PIL import Image, ImageDraw
+          from pathlib import Path
+          p = Path('desktop/src-tauri/icons')
+          p.mkdir(parents=True, exist_ok=True)
+          im = Image.new('RGBA', (512, 512), (15, 23, 42, 255))
+          d = ImageDraw.Draw(im)
+          d.rounded_rectangle((64, 64, 448, 448), radius=88, fill=(30, 64, 175, 255))
+          d.line((150, 350, 250, 150, 360, 350), fill=(255, 255, 255, 255), width=48, joint='curve')
+          im.save(p / 'icon.png')
+          im.save(p / 'icon.ico', format='ICO', sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])
+          for size in [32, 128, 256, 512]:
+              im.resize((size, size), Image.LANCZOS).save(p / f'{size}x{size}.png')
+          im.resize((256, 256), Image.LANCZOS).save(p / '128x128@2x.png')
+          EOF
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NO_STRIP: true
         with:
           projectPath: desktop
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'desktop-v0.1.0' }}
