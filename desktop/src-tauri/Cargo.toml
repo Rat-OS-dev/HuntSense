@@ -16,3 +16,4 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2"
 sysinfo = "0.30"
+xcap = "0.9.11"
