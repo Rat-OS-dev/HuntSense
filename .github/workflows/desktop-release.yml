@@ -35,6 +35,9 @@ jobs:
         run: rustup target add x86_64-pc-windows-msvc
       - run: npm install
         working-directory: desktop
+      - name: Bundle FFmpeg executable
+        working-directory: desktop
+        run: node -e "const fs=require('fs');const path=require('path');const src=require('ffmpeg-static');const dest=path.join('src-tauri','resources',process.platform==='win32'?'ffmpeg.exe':'ffmpeg');fs.mkdirSync(path.dirname(dest),{recursive:true});fs.copyFileSync(src,dest);if(process.platform!=='win32')fs.chmodSync(dest,0o755)"
       - name: Generate application icons
         run: |
           python -m pip install pillow
