@@ -22,9 +22,41 @@
     }
   </style>
 </head>
-<body>
-  <main class="coming-soon">
-    <p>The Analysis page is currently under development. We expect it to be ready in the next 3–4 months.</p>
-  </main>
+<body class="app-page">
+  <div class="app-shell">
+    <aside class="app-sidebar">
+      <a class="sidebar-brand" href="index.html">HuntSense</a>
+      <nav class="sidebar-nav" aria-label="Main navigation">
+        <a class="sidebar-link" href="index.html"><span class="nav-dot"></span>My Videos</a>
+        <a class="sidebar-link is-active" href="analysis.html" aria-current="page"><span class="nav-dot"></span>Analysis</a>
+        <a id="admin-nav-link" class="sidebar-link" href="admin.html" hidden><span class="nav-dot"></span>Admin</a>
+      </nav>
+      <a class="sidebar-account" href="account.html"><span>Account</span><span>↗</span></a>
+    </aside>
+    <main class="app-main analysis-main">
+      <div class="coming-soon">
+        <p>The Analysis page is currently under development. We expect it to be ready in the next 3–4 months.</p>
+      </div>
+    </main>
+  </div>
+
+  <script type="module">
+    import { supabase } from "./supabase.js";
+
+    async function loadNavigation() {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        window.location.replace("login.html");
+        return;
+      }
+
+      const isAdmin = (user.email || "").trim().toLowerCase() === "ryan@ratys.com" && Boolean(user.email_confirmed_at);
+      const adminLink = document.getElementById("admin-nav-link");
+      if (isAdmin) adminLink.hidden = false;
+      else adminLink.remove();
+    }
+
+    loadNavigation();
+  </script>
 </body>
 </html>
