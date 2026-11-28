@@ -11,7 +11,7 @@ fn hunt_game_running() -> bool {
     let mut system = sysinfo::System::new_all();
     system.refresh_processes();
     system.processes().values().any(|process| {
-        let name = process.name().to_string_lossy().to_ascii_lowercase();
+        let name = process.name().to_ascii_lowercase();
         name == "huntgame.exe" || name == "huntgame" || name.contains("huntgame")
     })
 }
