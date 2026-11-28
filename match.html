@@ -103,55 +103,9 @@
       </div>
     </div>
 
-    <!-- 1. YOLO Fight Timestamps (-20s to +50s rolling) -->
-    <section class="section-card">
-      <h2>YOLO Fight Timestamps (-20s to +50s)</h2>
-      <p class="sub">Click any timestamp to jump straight to 20 seconds before the enemy appeared.</p>
-      <div id="timestamp-pills" class="pill-grid">
-        <span style="color:var(--muted)">Waiting for YOLO scan...</span>
-      </div>
-    </section>
-
-    <section class="section-card">
-      <h2>Automatic Fight Clips</h2>
-      <p class="sub">Short clips detected inside this match recording.</p>
-      <div id="auto-fight-clips" class="pill-grid">
-        <span style="color:var(--muted)">Loading saved fight clips…</span>
-      </div>
-    </section>
-
-    <!-- 2. Per-Timestamp Reaction Time -->
-    <section class="section-card">
-      <h2>Reaction Time Per Fight</h2>
-      <p class="sub">Measured from the exact frame an enemy Hunter appears to when your mouse noticeably accelerates toward them.</p>
-      <div id="reaction-list">
-        <p style="color:var(--muted);margin:0">No reaction timestamps recorded yet.</p>
-      </div>
-    </section>
-
-    <!-- 3. Shots Hit Statistic -->
-    <section class="section-card">
-      <h2>Shots Hit Accuracy</h2>
-      <p class="sub">Percentage of fired shots that landed an enemy hit marker in this match.</p>
-      <div id="shots-pct" class="big-stat">—%</div>
-      <small id="shots-detail" style="color:var(--muted)">0 hits / 0 shots tracked</small>
-    </section>
-
-    <!-- 4. Grenade & Utility Hit/Miss Tracker (Choke Bombs Excluded) -->
-    <section class="section-card">
-      <h2>Grenade & Utility Accuracy (Choke Bombs Excluded)</h2>
-      <p class="sub">Tracks offensive throwables (Frags, Dynamite, Hive, Flash, Fire) that scored an X hit marker vs. missed. Choke bombs do not count.</p>
-      <div id="utility-stats" style="margin-bottom:12px;font-weight:700;color:#ead8b8">—% Utility Hit Rate</div>
-      <div id="utility-list" class="pill-grid">
-        <span style="color:var(--muted)">No offensive utility throws detected yet.</span>
-      </div>
-    </section>
-
-    <!-- 5. Most Used Gun (In Fight Clips Only) -->
-    <section class="section-card">
-      <h2>Most Used Gun (In Fights)</h2>
-      <p class="sub">Primary weapon used most actively inside your -20s to +50s PvP fight clips.</p>
-      <div id="fight-gun" class="big-stat" style="font-size:1.85rem">Not identified yet</div>
+    <section class="section-card" style="text-align:center;padding:38px 22px">
+      <h2>Match analysis is under development</h2>
+      <p class="sub" style="margin:10px auto 0;max-width:620px">We're working on bringing match insights and performance data to this page. Please check back soon.</p>
     </section>
   </main>
 
@@ -371,74 +325,7 @@
         console.error("Video playback error:", player.error);
       }, { once: true });
 
-      const { data: savedClips, error: clipsError } = await supabase.from("video_fight_clips")
-        .select("id, storage_path, start_sec, end_sec, analysis_notes")
-        .eq("match_id", match.id).order("start_sec", { ascending: true });
-      const clipsContainer = document.getElementById("auto-fight-clips");
-      clipsContainer.replaceChildren();
-      if (clipsError) {
-        clipsContainer.textContent = "Fight clips could not be loaded.";
-      } else if (!savedClips?.length) {
-        clipsContainer.textContent = "No automatic fight clips have been saved for this match yet.";
-      } else {
-        for (const clip of savedClips) {
-          const { data: clipUrl } = await supabase.storage.from(VIDEO_BUCKET).createSignedUrl(clip.storage_path, 3600);
-          if (!clipUrl?.signedUrl) continue;
-          const card = document.createElement("div");
-          card.style.cssText = "width:min(100%,520px);padding:12px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(0,0,0,.18)";
-          const heading = document.createElement("strong");
-          heading.textContent = "Fight clip · " + fmtTime(clip.start_sec) + " – " + fmtTime(clip.end_sec);
-          const video = document.createElement("video");
-          video.src = clipUrl.signedUrl;
-          video.controls = true;
-          video.preload = "metadata";
-          video.playsInline = true;
-          video.style.cssText = "display:block;width:100%;margin-top:10px;border-radius:8px;background:#000";
-          card.append(heading, video);
-          if (clip.analysis_notes) {
-            const note = document.createElement("p");
-            note.style.cssText = "margin:10px 0 0;color:var(--muted);font-size:.85rem";
-            note.textContent = clip.analysis_notes;
-            card.append(note);
-          }
-          clipsContainer.append(card);
-        }
-      }
 
-      const fights = match.timestamps || [];
-      if (fights.length > 0) {
-        document.getElementById("timestamp-pills").innerHTML = fights.map((f, i) =>
-          `<button class="ts-pill" onclick="jumpTo(${f.start_sec})">▶ Fight #${i + 1} (${fmtTime(f.start_sec)} – ${fmtTime(f.end_sec)})</button>`
-        ).join("");
-
-        document.getElementById("reaction-list").innerHTML = fights.map((f, i) => `
-          <div class="reaction-row">
-            <div>
-              <strong>Fight #${i + 1} · Enemy Spotted at ${fmtTime(f.start_sec + 20)}</strong>
-              <div style="color:var(--muted);font-size:.8rem">${f.notes || "Mouse chop detected toward target"}</div>
-            </div>
-            <div style="font-size:1.25rem;font-weight:750;color:var(--gold-bright)">${f.reaction_ms ? f.reaction_ms + " ms" : "— ms"}</div>
-          </div>
-        `).join("");
-      }
-
-      document.getElementById("shots-pct").textContent = `${match.shots_hit_pct ?? 0}%`;
-      document.getElementById("shots-detail").textContent = `${match.shots_hit || 0} hits / ${match.shots_fired || 0} shots fired`;
-
-      const utils = match.utility_events || [];
-      if (utils.length > 0) {
-        const hits = utils.filter(u => u.result === "hit").length;
-        const pct = Math.round((hits / utils.length) * 100);
-        document.getElementById("utility-stats").textContent = `${pct}% Utility Hit Rate (${hits} Hit / ${utils.length - hits} Missed)`;
-        document.getElementById("utility-list").innerHTML = utils.map(u => `
-          <button class="ts-pill" onclick="jumpTo(${Math.max(0, u.sec - 5)})">
-            <span class="util-badge ${u.result === "hit" ? "util-hit" : "util-miss"}">${u.result === "hit" ? "HIT (X)" : "MISS"}</span>
-            ${u.type} @ ${fmtTime(u.sec)}
-          </button>
-        `).join("");
-      }
-
-      document.getElementById("fight-gun").textContent = match.most_used_fight_gun || "Not identified yet";
     }
 
     loadMatch();
