@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 use sysinfo::{Pid, System};
+use tauri::Manager;
 use tauri_plugin_notification::NotificationExt;
 use xcap::Window;
 
@@ -23,6 +24,15 @@ pub fn run() {
                 if let Some(game_pid) = hunt_game_pid() {
                     notify(&app_handle, "Hunt: Showdown detected", "Looking for the game window to start window-only recording.");
 
+                    #[cfg(target_os = "linux")]
+                    if is_wayland() {
+                        notify(&app_handle, "Window-only recording unavailable", "Wayland window capture is not supported by this build. No screen recording has been started.");
+                        while is_pid_running(game_pid) {
+                            thread::sleep(GAME_POLL);
+                        }
+                        continue;
+                    }
+
                     // Wait briefly for the game's window to appear after its process starts.
                     let deadline = Instant::now() + Duration::from_secs(90);
                     let window = loop {
@@ -36,7 +46,11 @@ pub fn run() {
                     };
 
                     if let Some(window) = window {
-                        match record_game_window(game_pid, window) {
+                        let recording_dir = app_handle
+                            .path()
+                            .app_data_dir()
+                            .unwrap_or_else(|_| std::env::temp_dir().join("HuntSense"));
+                        match record_game_window(game_pid, window, &recording_dir) {
                             Ok(path) => notify(
                                 &app_handle,
                                 "HuntSense recording saved",
@@ -93,17 +107,14 @@ fn is_pid_running(pid: Pid) -> bool {
     system.process(pid).is_some()
 }
 
-fn find_game_window(pid: Pid) -> Option<Window> {
-    // XCap supports per-window capture on X11 and Windows. Its current Wayland
-    // implementation does not support window capture, so never fall back to a monitor.
-    #[cfg(target_os = "linux")]
-    if std::env::var("XDG_SESSION_TYPE")
+#[cfg(target_os = "linux")]
+fn is_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE")
         .map(|value| value.eq_ignore_ascii_case("wayland"))
         .unwrap_or(false)
-    {
-        return None;
-    }
+}
 
+fn find_game_window(pid: Pid) -> Option<Window> {
     let target_pid = pid.as_u32();
     Window::all().ok()?.into_iter().find(|window| {
         window.pid().map(|window_pid| window_pid == target_pid).unwrap_or(false)
@@ -113,15 +124,11 @@ fn find_game_window(pid: Pid) -> Option<Window> {
     })
 }
 
-fn record_game_window(pid: Pid, window: Window) -> Result<std::path::PathBuf, String> {
-    #[cfg(target_os = "linux")]
-    if std::env::var("XDG_SESSION_TYPE")
-        .map(|value| value.eq_ignore_ascii_case("wayland"))
-        .unwrap_or(false)
-    {
-        return Err("Window-only recording is not supported by the current Wayland capture backend. Use an X11 session for now.".into());
-    }
-
+fn record_game_window(
+    pid: Pid,
+    window: Window,
+    recording_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
     let first_frame = window.capture_image().map_err(|e| format!("Could not capture the Hunt: Showdown window: {e}"))?;
     let width = first_frame.width();
     let height = first_frame.height();
@@ -129,9 +136,7 @@ fn record_game_window(pid: Pid, window: Window) -> Result<std::path::PathBuf, St
         return Err("The game window has no capturable size.".into());
     }
 
-    let output_dir = std::env::current_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join("HuntSense Recordings");
+    let output_dir = recording_dir.join("recordings");
     std::fs::create_dir_all(&output_dir)
         .map_err(|e| format!("Could not create recording folder: {e}"))?;
     let timestamp = std::time::SystemTime::now()
@@ -158,8 +163,7 @@ fn record_game_window(pid: Pid, window: Window) -> Result<std::path::PathBuf, St
         .map_err(|e| format!("FFmpeg was not found or could not start ({e}). Install FFmpeg and make sure it is on PATH."))?;
 
     let result = stream_window_frames(pid, &window, &mut encoder, first_frame.as_raw(), width, height);
-    // Closing stdin lets FFmpeg finalize the MP4 container cleanly.
-    drop(encoder.stdin.take());
+    // stream_window_frames closes FFmpeg stdin so the MP4 can be finalized.
     let status = encoder.wait().map_err(|e| format!("Could not finish recording: {e}"))?;
     result?;
     if !status.success() {
@@ -176,7 +180,7 @@ fn stream_window_frames(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let stdin = encoder.stdin.as_mut().ok_or("Could not open FFmpeg input stream.")?;
+    let mut stdin = encoder.stdin.take().ok_or("Could not open FFmpeg input stream.")?;
     stdin.write_all(first_pixels).map_err(|e| format!("Could not write video frame: {e}"))?;
 
     while is_pid_running(pid) {
@@ -201,6 +205,7 @@ fn stream_window_frames(
             thread::sleep(remaining);
         }
     }
+    drop(stdin);
     Ok(())
 }
 
