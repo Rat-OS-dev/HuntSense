@@ -721,3 +721,6 @@
   .report-footer{font-size:.49rem;letter-spacing:.1em}
 }
 @media(prefers-reduced-motion:reduce){.analysis-page *{scroll-behavior:auto!important;transition:none!important}}
+
+/* Desktop companion download card */
+.desktop-download-card{margin-top:24px}.desktop-download-link{display:inline-flex;align-items:center;justify-content:center;margin:8px 0;padding:12px 17px;border:1px solid rgba(213,173,112,.38);border-radius:11px;background:linear-gradient(145deg,#e5c18a,#b88b4e);color:#17120a;text-decoration:none;font-weight:750}.desktop-download-link:hover{filter:brightness(1.08)}.desktop-download-note{color:var(--muted);font-size:.82rem}
