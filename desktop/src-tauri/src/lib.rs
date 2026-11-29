@@ -13,7 +13,7 @@ use std::{
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, System};
-use tauri::{Manager, State};
+use tauri::{Manager, State, Emitter, Listener};
 use tauri_plugin_notification::NotificationExt;
 use xcap::Window;
 use s3::bucket::Bucket;
@@ -66,34 +66,45 @@ pub fn run() {
                 }
             }
 
-            // Poll the webview for the Supabase session (no local port)
-            let app_handle = app.handle().clone();
+            // Method 2: Listen for Tauri events (completely different from IPC invoke)
+            let app_handle_event = app.handle().clone();
+            app.listen("huntsense-session", move |event| {
+                if let Ok(payload) = serde_json::from_str::<SessionPayload>(event.payload()) {
+                    let _ = apply_session(&app_handle_event, payload);
+                }
+            });
+
+            // Method 3: Poll webview localStorage via eval (completely different from both)
+            let app_handle_poll = app.handle().clone();
             thread::spawn(move || {
                 loop {
-                    if !has_session(&app_handle) {
-                        if let Some(window) = app_handle.get_webview_window("main") {
+                    if !has_session(&app_handle_poll) {
+                        if let Some(window) = app_handle_poll.get_webview_window("main") {
                             let js = r#"
                                 (function() {
                                   try {
-                                    const keys = Object.keys(localStorage);
-                                    const key = keys.find(k => k.startsWith('sb-') && k.endsWith('-auth-token'));
-                                    if (!key) return null;
-                                    const raw = localStorage.getItem(key);
-                                    if (!raw) return null;
-                                    const parsed = JSON.parse(raw);
-                                    const token = parsed.access_token || parsed.currentSession?.access_token;
-                                    const userId = parsed.user?.id || parsed.currentSession?.user?.id;
-                                    if (token && userId) return JSON.stringify({ access_token: token, user_id: userId });
-                                    return null;
-                                  } catch(e) { return null; }
+                                    const raw = localStorage.getItem('__huntsense_session_bridge');
+                                    if (!raw) return;
+                                    const data = JSON.parse(raw);
+                                    if (data.access_token && data.user_id) {
+                                      // Side-effect: call invoke if available (triggers method 1)
+                                      const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
+                                      if (inv) {
+                                        inv('set_supabase_session', { payload: data }).catch(()=>{});
+                                      }
+                                      // Also emit event (triggers method 2)
+                                      const emit = window.__TAURI__?.event?.emit || window.__TAURI__?.emit;
+                                      if (emit) {
+                                        emit('huntsense-session', data).catch(()=>{});
+                                      }
+                                    }
+                                  } catch(e) {}
                                 })()
                             "#;
-                            if let Ok(result) = window.eval(js) {
-                                // eval returns the value as a string in some cases; we handle via command instead
-                            }
+                            let _ = window.eval(js);
                         }
                     }
-                    thread::sleep(Duration::from_secs(1));
+                    thread::sleep(Duration::from_secs(2));
                 }
             });
 
