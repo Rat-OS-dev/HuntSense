@@ -32,14 +32,20 @@ def download_source(path,target):
     """Download the original recording from Cloudflare R2."""
     url = f"{R2_PUBLIC_BASE}/{path.lstrip('/')}"
     log.info("Downloading source from R2: %s", url)
-    with requests.get(url, stream=True, timeout=(30, 600)) as response:
-        response.raise_for_status()
-        with open(target, "wb") as out:
-            for chunk in response.iter_content(8 * 1024 * 1024):
-                if chunk:
-                    out.write(chunk)
-    if not os.path.getsize(target):
-        raise RuntimeError("Downloaded file is empty")
+    try:
+        with requests.get(url, stream=True, timeout=(30, 600)) as response:
+            if response.status_code != 200:
+                raise RuntimeError(f"R2 returned {response.status_code} for {url}. Make sure the bucket has public access enabled and the object exists.")
+            with open(target, "wb") as out:
+                for chunk in response.iter_content(8 * 1024 * 1024):
+                    if chunk:
+                        out.write(chunk)
+    except Exception as e:
+        raise RuntimeError(f"Failed to download from R2 ({url}): {e}") from e
+    size = os.path.getsize(target)
+    if not size:
+        raise RuntimeError(f"Downloaded file is empty: {url}")
+    log.info("Downloaded %s bytes from R2", size)
 
 def tus_upload(local_path, object_path, content_type="video/mp4"):
     STORAGE_URL=URL.replace(".supabase.co",".storage.supabase.co")
@@ -221,6 +227,7 @@ def process_job(job):
     work=Path(tempfile.mkdtemp(prefix="hs-"))
     original=work/"source"
     try:
+        log.info("Processing job %s for user %s, source %s", jid, uid, src)
         supabase.table("video_processing_jobs").update({"status":"processing","error_message":None}).eq("id",jid).execute()
         download_source(src,str(original))
         duration=probe(str(original))
@@ -282,11 +289,15 @@ def main():
         raise RuntimeError("SUPABASE_SERVICE_ROLE_KEY is required.")
     log.info("HuntSense long-recording processor started (R2 source downloads)")
     while True:
-        result=supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
-        if result.data:
-            process_job(result.data[0])
-        else:
-            time.sleep(8)
+        try:
+            result=supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
+            if result.data:
+                process_job(result.data[0])
+            else:
+                time.sleep(8)
+        except Exception as e:
+            log.exception("Poll loop error: %s", e)
+            time.sleep(15)
 
 if __name__=="__main__":
     main()
