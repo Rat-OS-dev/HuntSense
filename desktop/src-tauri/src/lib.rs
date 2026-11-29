@@ -395,7 +395,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let job_url = format!("{SUPABASE_URL}/rest/v1/video_processing_jobs");
     let job_body = serde_json::json!({
         "user_id": user_id,
-        "source_path": object_name,
+        "source_path": object_key,
         "source_title": title,
         "status": "queued"
     });
