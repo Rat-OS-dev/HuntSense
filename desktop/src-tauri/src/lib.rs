@@ -181,7 +181,6 @@ fn apply_session(app: &tauri::AppHandle, payload: SessionPayload) -> Result<(), 
     let path = session_path(app)?;
     let raw = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     fs::write(path, raw).map_err(|e| format!("Could not save session: {e}"))?;
-    notify(app, "Signed in to desktop", "Your session was saved. Recordings will now upload.");
     Ok(())
 }
 
@@ -194,7 +193,6 @@ fn start_session_bridge(app: tauri::AppHandle) {
     thread::spawn(move || {
         let bind = format!("127.0.0.1:{SESSION_BRIDGE_PORT}");
         let Ok(listener) = TcpListener::bind(&bind) else {
-            notify(&app, "Session bridge failed", "Could not start local session server.");
             return;
         };
         for stream in listener.incoming().flatten() {
