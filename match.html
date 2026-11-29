@@ -235,13 +235,12 @@
         const { data: { session } } = await supabase.auth.getSession();
         if (!session?.access_token) throw new Error("Your session expired. Please sign in again.");
         const { url } = await r2Api("/v1/objects/signed-url", { key: currentMatch.video_path, download: true }, session.access_token);
-        const data = { signedUrl: url };
-      const link = document.createElement("a");
-      link.href = data.signedUrl;
-      link.download = (currentMatch.video_title || "HuntSense video");
-      document.body.append(link);
-      link.click();
-      link.remove();
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = (currentMatch.video_title || "HuntSense video");
+        document.body.append(link);
+        link.click();
+        link.remove();
         setMenuStatus("Download started.");
       } catch (error) {
         setMenuStatus("Download failed: " + (error?.message || "Could not create download link."));
