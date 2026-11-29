@@ -115,19 +115,63 @@
       return null;
     }
 
+    function getEmit() {
+      try {
+        if (window.__TAURI__?.event?.emit) return window.__TAURI__.event.emit;
+        if (window.__TAURI__?.emit) return window.__TAURI__.emit;
+        if (window.__TAURI_INTERNALS__?.event?.emit) return window.__TAURI_INTERNALS__.event.emit;
+      } catch (_) {}
+      return null;
+    }
+
+    // Method 1: Direct Tauri IPC command
+    async function method1_ipc(payload) {
+      const invoke = getInvoke();
+      if (!invoke) return false;
+      await invoke("set_supabase_session", { payload });
+      return true;
+    }
+
+    // Method 2: Tauri event emit (completely different channel)
+    async function method2_event(payload) {
+      const emit = getEmit();
+      if (!emit) return false;
+      await emit("huntsense-session", payload);
+      return true;
+    }
+
+    // Method 3: Write to localStorage for Rust poller (completely different)
+    function method3_localStorage(payload) {
+      try {
+        localStorage.setItem("__huntsense_session_bridge", JSON.stringify(payload));
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
     async function shareSessionWithDesktop() {
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (!session?.access_token || !session.user?.id) return false;
-        const invoke = getInvoke();
-        if (!invoke) return false;
-        await invoke("set_supabase_session", {
-          payload: {
-            access_token: session.access_token,
-            user_id: session.user.id
-          }
-        });
-        return true;
+        const payload = {
+          access_token: session.access_token,
+          user_id: session.user.id
+        };
+
+        // Try method 1 first
+        try {
+          if (await method1_ipc(payload)) return true;
+        } catch (_) {}
+
+        // Method 1 failed → try method 2
+        try {
+          if (await method2_event(payload)) return true;
+        } catch (_) {}
+
+        // Method 2 failed → method 3 (always available as last resort)
+        method3_localStorage(payload);
+        return true; // method 3 is fire-and-forget; Rust will pick it up
       } catch (_) {
         return false;
       }
