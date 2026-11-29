@@ -622,13 +622,8 @@ fn record_game_window(
         }
         return Err("FFmpeg stopped unexpectedly while encoding the recording.".into());
     }
-    if frame_count < 2 {
-        let _ = fs::remove_file(&video_raw);
-        if let Some(p) = &audio_path {
-            let _ = fs::remove_file(p);
-        }
-        return Err("Recording was too short to save.".into());
-    }
+
+    // Always save — no minimum frame count
 
     let assumed_duration = frame_count as f64 / TARGET_FPS;
     let real_duration = elapsed.as_secs_f64().max(0.001);
