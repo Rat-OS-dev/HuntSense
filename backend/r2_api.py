@@ -1,5 +1,4 @@
 import os
-import math
 from typing import List
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,7 +13,6 @@ R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"]
 R2_ACCESS_KEY_ID = os.environ["R2_ACCESS_KEY_ID"]
 R2_SECRET_ACCESS_KEY = os.environ["R2_SECRET_ACCESS_KEY"]
 R2_BUCKET = os.getenv("R2_BUCKET", "huntsense-videos")
-R2_PUBLIC_URL = os.getenv("R2_PUBLIC_URL", "").rstrip("/")
 PART_SIZE = 64 * 1024 * 1024
 
 supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
