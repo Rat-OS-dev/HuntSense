@@ -66,11 +66,42 @@ pub fn run() {
                 }
             }
 
+            // Poll the webview for the Supabase session (no local port)
             let app_handle = app.handle().clone();
+            thread::spawn(move || {
+                loop {
+                    if !has_session(&app_handle) {
+                        if let Some(window) = app_handle.get_webview_window("main") {
+                            let js = r#"
+                                (function() {
+                                  try {
+                                    const keys = Object.keys(localStorage);
+                                    const key = keys.find(k => k.startsWith('sb-') && k.endsWith('-auth-token'));
+                                    if (!key) return null;
+                                    const raw = localStorage.getItem(key);
+                                    if (!raw) return null;
+                                    const parsed = JSON.parse(raw);
+                                    const token = parsed.access_token || parsed.currentSession?.access_token;
+                                    const userId = parsed.user?.id || parsed.currentSession?.user?.id;
+                                    if (token && userId) return JSON.stringify({ access_token: token, user_id: userId });
+                                    return null;
+                                  } catch(e) { return null; }
+                                })()
+                            "#;
+                            if let Ok(result) = window.eval(js) {
+                                // eval returns the value as a string in some cases; we handle via command instead
+                            }
+                        }
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
+            });
+
+            let app_handle2 = app.handle().clone();
             thread::spawn(move || loop {
                 if let Some(game_pid) = hunt_game_pid() {
                     notify(
-                        &app_handle,
+                        &app_handle2,
                         "Hunt: Showdown detected",
                         "Looking for the game window so HuntSense can start recording.",
                     );
@@ -78,7 +109,7 @@ pub fn run() {
                     #[cfg(target_os = "linux")]
                     if is_wayland() {
                         notify(
-                            &app_handle,
+                            &app_handle2,
                             "Wayland is not supported",
                             "Window recording does not work on Wayland. Use an X11 session, or record on Windows.",
                         );
@@ -101,39 +132,39 @@ pub fn run() {
 
                     if let Some(window) = window {
                         notify(
-                            &app_handle,
+                            &app_handle2,
                             "Recording started",
                             "HuntSense is recording this Hunt: Showdown session. It stops only when you fully quit the game.",
                         );
-                        let recording_dir = app_handle
+                        let recording_dir = app_handle2
                             .path()
                             .app_data_dir()
                             .unwrap_or_else(|_| std::env::temp_dir().join("HuntSense"));
-                        let ffmpeg = bundled_ffmpeg_path(&app_handle);
+                        let ffmpeg = bundled_ffmpeg_path(&app_handle2);
                         match record_game_window(game_pid, window, &recording_dir, &ffmpeg) {
                             Ok(path) => {
                                 notify(
-                                    &app_handle,
+                                    &app_handle2,
                                     "Recording finished",
                                     "Uploading this session to your HuntSense videos…",
                                 );
-                                match upload_and_cleanup(&app_handle, &path) {
+                                match upload_and_cleanup(&app_handle2, &path) {
                                     Ok(title) => notify(
-                                        &app_handle,
+                                        &app_handle2,
                                         "Uploaded to HuntSense",
                                         &format!(
                                             "“{title}” is in My Videos. The local file was removed to save disk space."
                                         ),
                                     ),
                                     Err(error) => notify(
-                                        &app_handle,
+                                        &app_handle2,
                                         "Upload failed — local file kept",
                                         &error,
                                     ),
                                 }
                             }
                             Err(error) => notify(
-                                &app_handle,
+                                &app_handle2,
                                 "Recording could not start",
                                 &error,
                             ),
@@ -144,7 +175,7 @@ pub fn run() {
                         thread::sleep(GAME_POLL);
                     }
                     notify(
-                        &app_handle,
+                        &app_handle2,
                         "Hunt: Showdown closed",
                         "Recording stopped because the game process exited.",
                     );
@@ -156,6 +187,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![hunt_game_running, set_supabase_session])
         .run(tauri::generate_context!())
         .expect("error while running HuntSense Desktop");
+}
+
+fn has_session(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<AuthState>();
+    let has_token = state.access_token.lock().map(|g| g.is_some()).unwrap_or(false);
+    let has_user = state.user_id.lock().map(|g| g.is_some()).unwrap_or(false);
+    has_token && has_user
 }
 
 fn session_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
