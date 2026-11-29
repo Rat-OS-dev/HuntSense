@@ -115,7 +115,17 @@
     const params = new URLSearchParams(window.location.search);
     const matchId = params.get("id");
     const player = document.getElementById("match-player");
-    const VIDEO_BUCKET = "huntsense-videos";
+    const R2_API = "https://huntsense-r2-api.onrender.com";
+    async function r2Api(route, body, accessToken) {
+      const response = await fetch(R2_API + route, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + accessToken },
+        body: JSON.stringify(body)
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail || "R2 request failed (" + response.status + ").");
+      return result;
+    }
     const playBtn = document.getElementById("video-play");
     const seek = document.getElementById("video-seek");
     const currentTimeEl = document.getElementById("video-current");
@@ -221,19 +231,21 @@
     document.getElementById("video-download").addEventListener("click", async () => {
       if (!currentMatch?.video_path) return;
       setMenuStatus("Preparing download…");
-      const { data, error } = await supabase.storage.from(VIDEO_BUCKET)
-        .createSignedUrl(currentMatch.video_path, 60, { download: true });
-      if (error || !data?.signedUrl) {
-        setMenuStatus("Download failed: " + (error?.message || "Could not create download link."));
-        return;
-      }
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) throw new Error("Your session expired. Please sign in again.");
+        const { url } = await r2Api("/v1/objects/signed-url", { key: currentMatch.video_path, download: true }, session.access_token);
+        const data = { signedUrl: url };
       const link = document.createElement("a");
       link.href = data.signedUrl;
       link.download = (currentMatch.video_title || "HuntSense video");
       document.body.append(link);
       link.click();
       link.remove();
-      setMenuStatus("Download started.");
+        setMenuStatus("Download started.");
+      } catch (error) {
+        setMenuStatus("Download failed: " + (error?.message || "Could not create download link."));
+      }
     });
     document.getElementById("video-delete").addEventListener("click", async () => {
       if (!currentMatch || !currentUser || currentMatch.user_id !== currentUser.id) {
@@ -245,10 +257,13 @@
       const deleteButton = document.getElementById("video-delete");
       deleteButton.disabled = true;
       setMenuStatus("Deleting video…");
-      const { error: storageError } = await supabase.storage.from(VIDEO_BUCKET).remove([currentMatch.video_path]);
-      if (storageError) {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) throw new Error("Your session expired. Please sign in again.");
+        await r2Api("/v1/objects/delete", { key: currentMatch.video_path }, session.access_token);
+      } catch (error) {
         deleteButton.disabled = false;
-        setMenuStatus("Could not delete video file: " + storageError.message);
+        setMenuStatus("Could not delete video file: " + (error?.message || "R2 delete failed."));
         return;
       }
       const { data: deletedRows, error: rowError } = await supabase
@@ -298,20 +313,19 @@
       statusEl.textContent = match.status.toUpperCase();
       statusEl.className = `status-pill ${match.status === "ready" ? "status-ready" : "status-pending"}`;
 
-      // Load from the private bucket used by the upload page.
-      const { data: signed, error: signedError } = await supabase.storage
-        .from(VIDEO_BUCKET)
-        .createSignedUrl(match.video_path, 3600);
-
-      if (signedError || !signed?.signedUrl) {
-        console.error("Could not create video URL:", signedError);
+      // Video bytes are served from Cloudflare R2; Supabase is used only for auth and metadata.
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) throw new Error("Your session expired. Please sign in again.");
+        const { url } = await r2Api("/v1/objects/signed-url", { key: match.video_path }, session.access_token);
+        player.src = url;
+        player.load();
+      } catch (error) {
+        console.error("Could not create R2 video URL:", error);
         const playerError = document.createElement("p");
         playerError.style.cssText = "padding:16px;color:#f0a29a";
-        playerError.textContent = "This video could not be loaded. " + (signedError?.message || "Please refresh and try again.");
+        playerError.textContent = "This video could not be loaded. " + (error?.message || "Please refresh and try again.");
         player.parentElement.append(playerError);
-      } else {
-        player.src = signed.signedUrl;
-        player.load();
       }
 
       player.addEventListener("loadedmetadata", () => {
