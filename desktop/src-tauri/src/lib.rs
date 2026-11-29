@@ -1,1 +1,804 @@
-PLACEHOLDER
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use serde::{Deserialize, Serialize};
+use sysinfo::{Pid, System};
+use tauri::{Manager, State};
+use tauri_plugin_notification::NotificationExt;
+use xcap::Window;
+
+const GAME_POLL: Duration = Duration::from_secs(2);
+const TARGET_FPS: f64 = 20.0;
+const FRAME_INTERVAL: Duration = Duration::from_millis(50);
+const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
+const SUPABASE_ANON_KEY: &str = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
+const VIDEO_BUCKET: &str = "huntsense-videos";
+const SESSION_FILE: &str = "supabase_session.json";
+const SESSION_BRIDGE_PORT: u16 = 47321;
+
+#[derive(Default)]
+struct AuthState {
+    access_token: Mutex<Option<String>>,
+    user_id: Mutex<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SessionPayload {
+    access_token: String,
+    user_id: String,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .manage(AuthState::default())
+        .setup(|app| {
+            if let Ok(path) = session_path(app.handle()) {
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(saved) = serde_json::from_str::<SessionPayload>(&raw) {
+                        let state = app.state::<AuthState>();
+                        if let Ok(mut token) = state.access_token.lock() {
+                            *token = Some(saved.access_token);
+                        }
+                        if let Ok(mut user_id) = state.user_id.lock() {
+                            *user_id = Some(saved.user_id);
+                        }
+                    }
+                }
+            }
+
+            start_session_bridge(app.handle().clone());
+
+            let app_handle = app.handle().clone();
+            thread::spawn(move || loop {
+                if let Some(game_pid) = hunt_game_pid() {
+                    notify(
+                        &app_handle,
+                        "Hunt: Showdown detected",
+                        "Looking for the game window so HuntSense can start recording.",
+                    );
+
+                    #[cfg(target_os = "linux")]
+                    if is_wayland() {
+                        notify(
+                            &app_handle,
+                            "Wayland is not supported",
+                            "Window recording does not work on Wayland. Use an X11 session, or record on Windows.",
+                        );
+                        while is_pid_running(game_pid) {
+                            thread::sleep(GAME_POLL);
+                        }
+                        continue;
+                    }
+
+                    let deadline = Instant::now() + Duration::from_secs(90);
+                    let window = loop {
+                        if !is_pid_running(game_pid) || Instant::now() >= deadline {
+                            break None;
+                        }
+                        match find_game_window(game_pid) {
+                            Some(window) => break Some(window),
+                            None => thread::sleep(GAME_POLL),
+                        }
+                    };
+
+                    if let Some(window) = window {
+                        let recording_dir = app_handle
+                            .path()
+                            .app_data_dir()
+                            .unwrap_or_else(|_| std::env::temp_dir().join("HuntSense"));
+                        let ffmpeg = bundled_ffmpeg_path(&app_handle);
+                        match record_game_window(game_pid, window, &recording_dir, &ffmpeg) {
+                            Ok(path) => {
+                                notify(
+                                    &app_handle,
+                                    "Recording finished",
+                                    "Uploading this session to your HuntSense videos…",
+                                );
+                                match upload_and_cleanup(&app_handle, &path) {
+                                    Ok(title) => notify(
+                                        &app_handle,
+                                        "Uploaded to HuntSense",
+                                        &format!(
+                                            "“{title}” is in My Videos. The local file was removed to save disk space."
+                                        ),
+                                    ),
+                                    Err(error) => notify(
+                                        &app_handle,
+                                        "Upload failed — local file kept",
+                                        &error,
+                                    ),
+                                }
+                            }
+                            Err(error) => notify(
+                                &app_handle,
+                                "Recording could not start",
+                                &error,
+                            ),
+                        }
+                    }
+
+                    while is_pid_running(game_pid) {
+                        thread::sleep(GAME_POLL);
+                    }
+                    notify(
+                        &app_handle,
+                        "Hunt: Showdown closed",
+                        "Recording stopped because the game exited.",
+                    );
+                }
+                thread::sleep(GAME_POLL);
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![hunt_game_running, set_supabase_session])
+        .run(tauri::generate_context!())
+        .expect("error while running HuntSense Desktop");
+}
+
+fn session_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not resolve app data dir: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create app data dir: {e}"))?;
+    Ok(dir.join(SESSION_FILE))
+}
+
+fn apply_session(app: &tauri::AppHandle, payload: SessionPayload) -> Result<(), String> {
+    if payload.access_token.is_empty() || payload.user_id.is_empty() {
+        return Err("Missing session token or user id.".into());
+    }
+    let state = app.state::<AuthState>();
+    *state.access_token.lock().map_err(|e| e.to_string())? = Some(payload.access_token.clone());
+    *state.user_id.lock().map_err(|e| e.to_string())? = Some(payload.user_id.clone());
+    let path = session_path(app)?;
+    let raw = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    fs::write(path, raw).map_err(|e| format!("Could not save session: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn set_supabase_session(app: tauri::AppHandle, payload: SessionPayload) -> Result<(), String> {
+    apply_session(&app, payload)
+}
+
+fn start_session_bridge(app: tauri::AppHandle) {
+    thread::spawn(move || {
+        let bind = format!("127.0.0.1:{SESSION_BRIDGE_PORT}");
+        let Ok(listener) = TcpListener::bind(&bind) else {
+            return;
+        };
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 65536];
+            let Ok(n) = stream.read(&mut buf) else {
+                continue;
+            };
+            if n == 0 {
+                continue;
+            }
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let cors = concat!(
+                "Access-Control-Allow-Origin: *\r\n",
+                "Access-Control-Allow-Methods: POST, OPTIONS\r\n",
+                "Access-Control-Allow-Headers: content-type\r\n",
+            );
+            if req.starts_with("OPTIONS") {
+                let resp = format!("HTTP/1.1 204 No Content\r\n{cors}\r\n");
+                let _ = stream.write_all(resp.as_bytes());
+                continue;
+            }
+            if !req.starts_with("POST /session") {
+                let resp = format!("HTTP/1.1 404 Not Found\r\n{cors}\r\n");
+                let _ = stream.write_all(resp.as_bytes());
+                continue;
+            }
+            let body = req
+                .split("\r\n\r\n")
+                .nth(1)
+                .unwrap_or("")
+                .trim_matches('\0')
+                .trim();
+            match serde_json::from_str::<SessionPayload>(body) {
+                Ok(payload) => {
+                    if apply_session(&app, payload).is_ok() {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\n{cors}Content-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        let resp = format!("HTTP/1.1 400 Bad Request\r\n{cors}\r\n");
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+                Err(_) => {
+                    let resp = format!("HTTP/1.1 400 Bad Request\r\n{cors}\r\n");
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        }
+    });
+}
+
+fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
+    let state = app.state::<AuthState>();
+    let token = state
+        .access_token
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| {
+            "Not signed in to the desktop backend. Open HuntSense in this app, sign in, wait a few seconds, then try again. Your recording was kept locally."
+                .to_string()
+        })?;
+    let user_id = state
+        .user_id
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| {
+            "Not signed in to the desktop backend. Open HuntSense in this app, sign in, then try again."
+                .to_string()
+        })?;
+
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read the recording: {e}"))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("hunt-showdown.mp4");
+    let title = file_name.trim_end_matches(".mp4").replace('-', " ");
+    let object_name = format!("{user_id}/recordings/{}.mp4", uuid::Uuid::new_v4());
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(60 * 30))
+        .build()
+        .map_err(|e| format!("Could not start the uploader: {e}"))?;
+
+    let upload_url = format!("{SUPABASE_URL}/storage/v1/object/{VIDEO_BUCKET}/{object_name}");
+    let response = client
+        .post(&upload_url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("apikey", SUPABASE_ANON_KEY)
+        .header("Content-Type", "video/mp4")
+        .header("x-upsert", "true")
+        .body(bytes)
+        .send()
+        .map_err(|e| format!("Upload request failed: {e}"))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().unwrap_or_default();
+        return Err(format!(
+            "HuntSense storage rejected the upload ({status}): {body}"
+        ));
+    }
+
+    let job_url = format!("{SUPABASE_URL}/rest/v1/video_processing_jobs");
+    let job_body = serde_json::json!({
+        "user_id": user_id,
+        "source_path": object_name,
+        "source_title": title,
+        "status": "queued"
+    });
+    let job_response = client
+        .post(&job_url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("apikey", SUPABASE_ANON_KEY)
+        .header("Content-Type", "application/json")
+        .header("Prefer", "return=minimal")
+        .json(&job_body)
+        .send()
+        .map_err(|e| format!("Uploaded, but queueing failed: {e}"))?;
+
+    if !job_response.status().is_success() {
+        let status = job_response.status();
+        let body = job_response.text().unwrap_or_default();
+        return Err(format!(
+            "Uploaded, but could not queue processing ({status}): {body}"
+        ));
+    }
+
+    if let Err(error) = std::fs::remove_file(path) {
+        return Err(format!(
+            "Uploaded to HuntSense, but the local file could not be deleted: {error}"
+        ));
+    }
+
+    Ok(title)
+}
+
+fn bundled_ffmpeg_path(app: &tauri::AppHandle) -> PathBuf {
+    let executable = if cfg!(target_os = "windows") {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        let bundled = resource_dir.join("resources").join(executable);
+        if bundled.is_file() {
+            return bundled;
+        }
+    }
+    PathBuf::from(executable)
+}
+
+fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show();
+}
+
+fn hunt_game_pid() -> Option<Pid> {
+    let mut system = System::new_all();
+    system.refresh_processes();
+    system.processes().iter().find_map(|(pid, process)| {
+        let name = process.name().to_ascii_lowercase();
+        if name == "huntgame.exe" || name == "huntgame" || name.contains("huntgame") {
+            Some(*pid)
+        } else {
+            None
+        }
+    })
+}
+
+fn is_pid_running(pid: Pid) -> bool {
+    let mut system = System::new_all();
+    system.refresh_processes();
+    system.process(pid).is_some()
+}
+
+#[cfg(target_os = "linux")]
+fn is_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE")
+        .map(|value| value.eq_ignore_ascii_case("wayland"))
+        .unwrap_or(false)
+}
+
+fn find_game_window(pid: Pid) -> Option<Window> {
+    let target_pid = pid.as_u32();
+    Window::all().ok()?.into_iter().find(|window| {
+        window
+            .pid()
+            .map(|window_pid| window_pid == target_pid)
+            .unwrap_or(false)
+            && !window.is_minimized().unwrap_or(true)
+            && window.width().map(|width| width > 0).unwrap_or(false)
+            && window.height().map(|height| height > 0).unwrap_or(false)
+    })
+}
+
+// --- system audio (built-in, no user installs) ---
+
+struct AudioRecorder {
+    stop: Arc<AtomicBool>,
+    join: Option<thread::JoinHandle<Result<(), String>>>,
+    wav_path: PathBuf,
+}
+
+impl AudioRecorder {
+    fn start(wav_path: PathBuf) -> Result<Self, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let path = wav_path.clone();
+        let join = thread::spawn(move || capture_system_audio_to_wav(&path, stop_flag));
+        thread::sleep(Duration::from_millis(250));
+        if join.is_finished() {
+            match join.join() {
+                Ok(Ok(())) => Err("Audio capture stopped immediately.".into()),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err("Audio capture thread panicked.".into()),
+            }
+        } else {
+            Ok(Self {
+                stop,
+                join: Some(join),
+                wav_path,
+            })
+        }
+    }
+
+    fn stop(mut self) -> Result<PathBuf, String> {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            join.join()
+                .map_err(|_| "Audio capture thread panicked.".to_string())??;
+        }
+        if self.wav_path.is_file() {
+            Ok(self.wav_path)
+        } else {
+            Err("Audio file was not created.".into())
+        }
+    }
+}
+
+fn capture_system_audio_to_wav(path: &Path, stop: Arc<AtomicBool>) -> Result<(), String> {
+    let host = cpal::default_host();
+
+    let device = {
+        #[cfg(target_os = "windows")]
+        {
+            host.default_output_device()
+                .ok_or_else(|| "No default playback device found for system audio capture.".to_string())?
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut chosen = None;
+            if let Ok(devices) = host.input_devices() {
+                for dev in devices {
+                    let name = dev.name().unwrap_or_default().to_ascii_lowercase();
+                    if name.contains("monitor")
+                        || name.contains("loopback")
+                        || name.contains("stereo mix")
+                    {
+                        chosen = Some(dev);
+                        break;
+                    }
+                }
+            }
+            chosen
+                .or_else(|| host.default_input_device())
+                .ok_or_else(|| "No audio input/monitor device found.".to_string())?
+        }
+    };
+
+    let config = {
+        #[cfg(target_os = "windows")]
+        {
+            device
+                .default_output_config()
+                .map_err(|e| format!("Could not read output audio config: {e}"))?
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            device
+                .default_input_config()
+                .map_err(|e| format!("Could not read input audio config: {e}"))?
+        }
+    };
+
+    let sample_rate = config.sample_rate().0;
+    let channels = config.channels();
+    let sample_format = config.sample_format();
+
+    let spec = hound::WavSpec {
+        channels,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let writer = hound::WavWriter::create(path, spec)
+        .map_err(|e| format!("Could not create audio file: {e}"))?;
+    let writer = Arc::new(Mutex::new(Some(writer)));
+    let err_flag = Arc::new(Mutex::new(None::<String>));
+
+    let writer_cb = writer.clone();
+    let err_cb = err_flag.clone();
+    let stream = match sample_format {
+        cpal::SampleFormat::F32 => build_stream::<f32, _>(&device, &config.into(), writer_cb, err_cb, |s| {
+            (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+        })?,
+        cpal::SampleFormat::I16 => {
+            build_stream::<i16, _>(&device, &config.into(), writer_cb, err_cb, |s| s)?
+        }
+        cpal::SampleFormat::U16 => build_stream::<u16, _>(&device, &config.into(), writer_cb, err_cb, |s| {
+            ((s as i32) - 32768) as i16
+        })?,
+        other => return Err(format!("Unsupported audio sample format: {other:?}")),
+    };
+
+    stream
+        .play()
+        .map_err(|e| format!("Could not start system audio capture: {e}"))?;
+
+    while !stop.load(Ordering::SeqCst) {
+        if let Ok(guard) = err_flag.lock() {
+            if let Some(err) = guard.as_ref() {
+                return Err(err.clone());
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    drop(stream);
+    if let Ok(mut guard) = writer.lock() {
+        if let Some(w) = guard.take() {
+            w.finalize()
+                .map_err(|e| format!("Could not finalize audio file: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn build_stream<T, F>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    writer: Arc<Mutex<Option<hound::WavWriter<File>>>>,
+    err_flag: Arc<Mutex<Option<String>>>,
+    convert: F,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample + Send + 'static,
+    F: Fn(T) -> i16 + Send + Sync + 'static,
+{
+    let convert = Arc::new(convert);
+    let convert_cb = convert.clone();
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                if let Ok(mut guard) = writer.lock() {
+                    if let Some(w) = guard.as_mut() {
+                        for &sample in data {
+                            let _ = w.write_sample(convert_cb(sample));
+                        }
+                    }
+                }
+            },
+            move |err| {
+                if let Ok(mut g) = err_flag.lock() {
+                    *g = Some(format!("Audio stream error: {err}"));
+                }
+            },
+            None,
+        )
+        .map_err(|e| format!("Could not open system audio stream: {e}"))
+}
+
+fn record_game_window(
+    pid: Pid,
+    window: Window,
+    recording_dir: &Path,
+    ffmpeg_path: &Path,
+) -> Result<PathBuf, String> {
+    let first_frame = window
+        .capture_image()
+        .map_err(|e| format!("Could not capture the Hunt: Showdown window: {e}"))?;
+    let width = first_frame.width() & !1;
+    let height = first_frame.height() & !1;
+    if width == 0 || height == 0 {
+        return Err("The game window is too small to record.".into());
+    }
+
+    let output_dir = recording_dir.join("recordings");
+    std::fs::create_dir_all(&output_dir)
+        .map_err(|e| format!("Could not create recording folder: {e}"))?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let video_raw = output_dir.join(format!("hunt-showdown-{timestamp}-video.mp4"));
+    let audio_wav = output_dir.join(format!("hunt-showdown-{timestamp}.wav"));
+    let output = output_dir.join(format!("hunt-showdown-{timestamp}.mp4"));
+
+    let audio = AudioRecorder::start(audio_wav.clone()).ok();
+
+    let mut encoder = spawn_video_encoder(ffmpeg_path, width, height, &video_raw)
+        .map_err(|e| format!("Bundled FFmpeg could not start ({e}). Reinstall HuntSense."))?;
+
+    let started = Instant::now();
+    let frame_count = stream_window_frames(
+        pid,
+        &window,
+        &mut encoder,
+        first_frame.as_raw(),
+        width,
+        height,
+    )?;
+    let elapsed = started.elapsed();
+    let status = encoder
+        .wait()
+        .map_err(|e| format!("Could not finish recording: {e}"))?;
+
+    let audio_path = match audio {
+        Some(rec) => rec.stop().ok(),
+        None => None,
+    };
+
+    if !status.success() {
+        let _ = fs::remove_file(&video_raw);
+        if let Some(p) = &audio_path {
+            let _ = fs::remove_file(p);
+        }
+        return Err("FFmpeg stopped unexpectedly while encoding the recording.".into());
+    }
+    if frame_count < 2 {
+        let _ = fs::remove_file(&video_raw);
+        if let Some(p) = &audio_path {
+            let _ = fs::remove_file(p);
+        }
+        return Err("Recording was too short to save.".into());
+    }
+
+    let assumed_duration = frame_count as f64 / TARGET_FPS;
+    let real_duration = elapsed.as_secs_f64().max(0.001);
+    let speed_ratio = assumed_duration / real_duration;
+
+    let video_fixed = if (speed_ratio - 1.0).abs() > 0.05 {
+        let fixed = output_dir.join(format!("hunt-showdown-{timestamp}-fixed.mp4"));
+        let filter = format!("setpts={speed_ratio:.6}*PTS");
+        let ok = Command::new(ffmpeg_path)
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&video_raw)
+            .args([
+                "-filter:v",
+                &filter,
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&fixed)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = fs::remove_file(&video_raw);
+        if !ok {
+            if let Some(p) = &audio_path {
+                let _ = fs::remove_file(p);
+            }
+            return Err("Could not correct recording playback speed.".into());
+        }
+        fixed
+    } else {
+        video_raw
+    };
+
+    if let Some(wav) = audio_path {
+        let mux_ok = Command::new(ffmpeg_path)
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&video_fixed)
+            .arg("-i")
+            .arg(&wav)
+            .args([
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-shortest",
+            ])
+            .arg(&output)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = fs::remove_file(&video_fixed);
+        let _ = fs::remove_file(&wav);
+        if mux_ok {
+            return Ok(output);
+        }
+        // Prefer saving video-only over failing hard if mux fails.
+    }
+
+    fs::rename(&video_fixed, &output)
+        .or_else(|_| fs::copy(&video_fixed, &output).and_then(|_| fs::remove_file(&video_fixed)))
+        .map_err(|e| format!("Could not finalize recording file: {e}"))?;
+    Ok(output)
+}
+
+fn spawn_video_encoder(
+    ffmpeg_path: &Path,
+    width: u32,
+    height: u32,
+    output: &Path,
+) -> Result<Child, String> {
+    let size = format!("{width}x{height}");
+    let fps = format!("{TARGET_FPS:.3}");
+    Command::new(ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgba",
+            "-video_size",
+            &size,
+            "-framerate",
+            &fps,
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "28",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(output)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+
+fn stream_window_frames(
+    pid: Pid,
+    window: &Window,
+    encoder: &mut Child,
+    first_pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<u64, String> {
+    let mut stdin = encoder
+        .stdin
+        .take()
+        .ok_or("Could not open FFmpeg input stream.")?;
+
+    let expected = (width as usize) * (height as usize) * 4;
+    let first = if first_pixels.len() >= expected {
+        &first_pixels[..expected]
+    } else {
+        first_pixels
+    };
+    stdin
+        .write_all(first)
+        .map_err(|e| format!("Could not write video frame: {e}"))?;
+    let mut frames: u64 = 1;
+
+    while is_pid_running(pid) {
+        let loop_started = Instant::now();
+        let frame = match window.capture_image() {
+            Ok(frame) => frame,
+            Err(_) => break,
+        };
+        let fw = frame.width() & !1;
+        let fh = frame.height() & !1;
+        if fw != width || fh != height {
+            break;
+        }
+        let pixels = frame.as_raw();
+        let slice = if pixels.len() >= expected {
+            &pixels[..expected]
+        } else {
+            pixels
+        };
+        if stdin.write_all(slice).is_err() {
+            break;
+        }
+        frames += 1;
+        if let Some(status) = encoder.try_wait().map_err(|e| e.to_string())? {
+            if !status.success() {
+                return Err("FFmpeg exited before the game window closed.".into());
+            }
+            break;
+        }
+        if let Some(remaining) = FRAME_INTERVAL.checked_sub(loop_started.elapsed()) {
+            thread::sleep(remaining);
+        }
+    }
+    drop(stdin);
+    Ok(frames)
+}
+
+#[tauri::command]
+fn hunt_game_running() -> bool {
+    hunt_game_pid().is_some()
+}
