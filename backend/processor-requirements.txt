@@ -5,3 +5,4 @@ pytesseract
 requests
 ultralytics
 google-genai
+boto3
