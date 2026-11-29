@@ -17,9 +17,9 @@ use sysinfo::{Pid, System};
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use xcap::Window;
-use rust_s3::bucket::Bucket;
-use rust_s3::creds::Credentials;
-use rust_s3::region::Region;
+use s3::bucket::Bucket;
+use s3::creds::Credentials;
+use s3::region::Region;
 
 const GAME_POLL: Duration = Duration::from_secs(2);
 const TARGET_FPS: f64 = 20.0;
@@ -63,7 +63,7 @@ pub fn run() {
                         }
                         if let Ok(mut user_id) = state.user_id.lock() {
                             *user_id = Some(saved.user_id);
-                        }
+                        };
                     }
                 }
             }
@@ -543,16 +543,17 @@ fn capture_system_audio_to_wav(path: &Path, stop: Arc<AtomicBool>) -> Result<(),
     Ok(())
 }
 
-fn build_stream<T, F>(
+fn build_stream<T, F, W>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    writer: Arc<Mutex<Option<hound::WavWriter<File>>>>,
+    writer: Arc<Mutex<Option<hound::WavWriter<W>>>>,
     err_flag: Arc<Mutex<Option<String>>>,
     convert: F,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + Send + 'static,
     F: Fn(T) -> i16 + Send + Sync + 'static,
+    W: std::io::Write + std::io::Seek + Send + 'static,
 {
     let convert = Arc::new(convert);
     let convert_cb = convert.clone();
