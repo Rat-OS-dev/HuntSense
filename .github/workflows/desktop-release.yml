@@ -35,6 +35,8 @@ jobs:
             libayatana-appindicator3-dev \
             pkg-config \
             libclang-dev \
+            libasound2-dev \
+            libpulse-dev \
             libxcb1-dev \
             libxrandr-dev \
             libdbus-1-dev \
@@ -77,9 +79,9 @@ jobs:
           NO_STRIP: true
         with:
           projectPath: desktop
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'desktop-v0.1.0' }}
-          releaseName: "HuntSense Desktop ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'desktop-v0.1.0' }}"
-          releaseBody: "HuntSense Desktop builds for Windows and Linux."
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'desktop-v0.1.2' }}
+          releaseName: "HuntSense Desktop ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'desktop-v0.1.2' }}"
+          releaseBody: "HuntSense Desktop for Windows and Linux. Auto-records Hunt: Showdown with system audio, uploads to My Videos, then cleans up local files."
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
