@@ -17,15 +17,24 @@ use sysinfo::{Pid, System};
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use xcap::Window;
+use s3::bucket::Bucket;
+use s3::creds::Credentials;
+use s3::region::Region;
 
 const GAME_POLL: Duration = Duration::from_secs(2);
 const TARGET_FPS: f64 = 20.0;
 const FRAME_INTERVAL: Duration = Duration::from_millis(50);
 const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
 const SUPABASE_ANON_KEY: &str = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
-const VIDEO_BUCKET: &str = "huntsense-videos";
 const SESSION_FILE: &str = "supabase_session.json";
 const SESSION_BRIDGE_PORT: u16 = 47321;
+
+// Cloudflare R2
+const R2_ACCOUNT_ID: &str = "7827cb4cf3e5b4fef375d7176cbaf1f6";
+const R2_ACCESS_KEY_ID: &str = "546356265de52a9291c2fa432906cf2f";
+const R2_SECRET_ACCESS_KEY: &str = "98009b4c33341aa1ceeee11113c8c5cd86268c44c12a7e27fc0b7f2eafa0560c";
+const R2_BUCKET: &str = "huntsense-videos";
+const R2_PUBLIC_URL: &str = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev";
 
 #[derive(Default)]
 struct AuthState {
@@ -267,29 +276,33 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let title = file_name.trim_end_matches(".mp4").replace('-', " ");
     let object_name = format!("{user_id}/recordings/{}.mp4", uuid::Uuid::new_v4());
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(60 * 30))
-        .build()
-        .map_err(|e| format!("Could not start the uploader: {e}"))?;
+    // Upload to Cloudflare R2
+    let region = Region::Custom {
+        region: "auto".to_owned(),
+        endpoint: format!("https://{}.r2.cloudflarestorage.com", R2_ACCOUNT_ID),
+    };
+    let credentials = Credentials::new(Some(R2_ACCESS_KEY_ID), Some(R2_SECRET_ACCESS_KEY), None, None, None)
+        .map_err(|e| format!("R2 credentials error: {e}"))?;
+    let bucket = Bucket::new(R2_BUCKET, region, credentials)
+        .map_err(|e| format!("Could not open R2 bucket: {e}"))?;
 
-    let upload_url = format!("{SUPABASE_URL}/storage/v1/object/{VIDEO_BUCKET}/{object_name}");
-    let response = client
-        .post(&upload_url)
-        .header("Authorization", format!("Bearer {token}"))
-        .header("apikey", SUPABASE_ANON_KEY)
-        .header("Content-Type", "video/mp4")
-        .header("x-upsert", "true")
-        .body(bytes)
-        .send()
-        .map_err(|e| format!("Upload request failed: {e}"))?;
+    let response = bucket
+        .put_object_blocking(&object_name, &bytes)
+        .map_err(|e| format!("R2 upload failed: {e}"))?;
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().unwrap_or_default();
+    if response.status_code() != 200 {
         return Err(format!(
-            "HuntSense storage rejected the upload ({status}): {body}"
+            "R2 rejected the upload ({}): {}",
+            response.status_code(),
+            String::from_utf8_lossy(response.bytes())
         ));
     }
+
+    // Still queue processing via Supabase
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(60 * 5))
+        .build()
+        .map_err(|e| format!("Could not start the job client: {e}"))?;
 
     let job_url = format!("{SUPABASE_URL}/rest/v1/video_processing_jobs");
     let job_body = serde_json::json!({
@@ -306,13 +319,13 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .header("Prefer", "return=minimal")
         .json(&job_body)
         .send()
-        .map_err(|e| format!("Uploaded, but queueing failed: {e}"))?;
+        .map_err(|e| format!("Uploaded to R2, but queueing failed: {e}"))?;
 
     if !job_response.status().is_success() {
         let status = job_response.status();
         let body = job_response.text().unwrap_or_default();
         return Err(format!(
-            "Uploaded, but could not queue processing ({status}): {body}"
+            "Uploaded to R2, but could not queue processing ({status}): {body}"
         ));
     }
 
