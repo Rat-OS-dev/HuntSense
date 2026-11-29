@@ -51,4 +51,11 @@ Test with a small video first, then a multi-gigabyte recording. Confirm the sour
 
 ## Existing data
 
-This change affects new uploads and processing. Existing videos stored in Supabase Storage are not automatically migrated or deleted. Migrate any existing objects to R2 before removing the old Supabase Storage bucket.
+Run the one-time migration before switching users who have existing videos to the new player:
+
+```bash
+pip install -r backend/processor-requirements.txt
+python backend/migrate_supabase_videos_to_r2.py
+```
+
+Set `SOURCE_SUPABASE_BUCKETS` to a comma-separated list of legacy buckets if needed (the default is `huntsense-videos,videos`). The script copies objects into R2 using their existing keys and verifies object sizes. It does not delete the source files. Verify playback in HuntSense before manually removing the old Supabase Storage objects/buckets.
