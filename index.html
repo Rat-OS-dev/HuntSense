@@ -16,6 +16,19 @@
     .video-page-button{padding:9px 15px;border:1px solid rgba(213,173,112,.28);border-radius:10px;background:rgba(213,173,112,.08);color:#ead8b8;font:inherit;cursor:pointer}
     .video-page-button:disabled{opacity:.35;cursor:not-allowed}
     .video-page-label{color:var(--muted);font-size:.82rem;font-variant-numeric:tabular-nums}
+    .processing-job{position:relative;padding-right:54px!important}
+    .processing-delete{position:absolute;right:12px;top:12px;width:30px;height:30px;border:1px solid rgba(213,173,112,.35);border-radius:8px;background:rgba(0,0,0,.18);color:#ead8b8;font-size:20px;line-height:1;cursor:pointer}
+    .processing-delete:hover{background:rgba(180,70,60,.22);border-color:rgba(220,110,100,.65)}
+    .delete-job-modal{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.72)}
+    .delete-job-modal[hidden]{display:none}
+    .delete-job-panel{width:min(420px,100%);padding:24px;border:1px solid rgba(213,173,112,.35);border-radius:14px;background:#171512;color:#ead8b8;box-shadow:0 20px 70px rgba(0,0,0,.5)}
+    .delete-job-panel h2{margin:0 0 8px;font-size:1.15rem}
+    .delete-job-panel p{color:var(--muted);font-size:.9rem;line-height:1.5}
+    .delete-job-panel input{box-sizing:border-box;width:100%;padding:11px;border:1px solid rgba(213,173,112,.35);border-radius:8px;background:#0e0d0b;color:#fff;font:inherit}
+    .delete-job-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+    .delete-job-actions button{padding:9px 14px;border:1px solid rgba(213,173,112,.35);border-radius:8px;background:transparent;color:#ead8b8;font:inherit;cursor:pointer}
+    .delete-job-actions .danger{background:#8b302a;border-color:#a94b43;color:#fff}
+    .delete-job-actions button:disabled{opacity:.5;cursor:not-allowed}
     @media(max-width:900px){.video-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:520px){.video-list{grid-template-columns:1fr}}
   </style>
@@ -70,6 +83,18 @@
       <div class="title-actions">
         <button id="cancel-title-btn" class="secondary" type="button">Cancel</button>
         <button id="save-title-btn" type="button">Save video</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="delete-job-modal" class="delete-job-modal" hidden>
+    <div class="delete-job-panel" role="dialog" aria-modal="true" aria-labelledby="delete-job-heading">
+      <h2 id="delete-job-heading">Delete this recording?</h2>
+      <p>This permanently deletes the original recording and removes this processing entry. Type <strong>DELETE</strong> to confirm.</p>
+      <input id="delete-job-confirm-input" type="text" autocomplete="off" spellcheck="false" aria-label="Type DELETE to confirm" />
+      <div class="delete-job-actions">
+        <button id="cancel-delete-job" type="button">Cancel</button>
+        <button id="confirm-delete-job" class="danger" type="button" disabled>Delete</button>
       </div>
     </div>
   </div>
@@ -243,16 +268,23 @@
     function renderMatches() {
       videoList.replaceChildren();
 
-      allJobs.filter(job => !["completed"].includes(job.status)).forEach(job => {
+      allJobs.filter(job => job.status !== "completed").forEach(job => {
         const item = document.createElement("div");
-        item.className = "empty-videos";
+        item.className = "empty-videos processing-job";
         item.style.cssText = "text-align:left;margin-bottom:12px;border:1px solid rgba(213,173,112,.22)";
         const heading = document.createElement("strong");
         heading.textContent = job.source_title || "Recording upload";
         const detail = document.createElement("p");
         detail.style.cssText = "margin:6px 0 0;color:var(--muted);font-size:.85rem";
         detail.textContent = job.status === "queued" ? "Waiting for processing…" : job.status === "processing" ? "Splitting rounds and compressing matches…" : job.error_message || job.status.replaceAll("_", " ");
-        item.append(heading, detail);
+        const remove = document.createElement("button");
+        remove.className = "processing-delete";
+        remove.type = "button";
+        remove.textContent = "×";
+        remove.title = "Delete original recording";
+        remove.setAttribute("aria-label", "Delete " + (job.source_title || "recording"));
+        remove.addEventListener("click", () => openDeleteJobModal(job));
+        item.append(heading, detail, remove);
         videoList.append(item);
       });
 
@@ -315,6 +347,68 @@
       previousPageBtn.disabled = currentPage === 0;
       nextPageBtn.disabled = currentPage >= pageCount - 1;
     }
+
+    const deleteJobModal = document.getElementById("delete-job-modal");
+    const deleteJobInput = document.getElementById("delete-job-confirm-input");
+    const confirmDeleteJobBtn = document.getElementById("confirm-delete-job");
+    const cancelDeleteJobBtn = document.getElementById("cancel-delete-job");
+    let pendingDeleteJob = null;
+
+    function openDeleteJobModal(job) {
+      pendingDeleteJob = job;
+      deleteJobInput.value = "";
+      confirmDeleteJobBtn.disabled = true;
+      confirmDeleteJobBtn.textContent = "Delete";
+      cancelDeleteJobBtn.disabled = false;
+      deleteJobModal.hidden = false;
+      deleteJobInput.focus();
+    }
+    function closeDeleteJobModal() {
+      pendingDeleteJob = null;
+      deleteJobModal.hidden = true;
+      deleteJobInput.value = "";
+      confirmDeleteJobBtn.disabled = true;
+      cancelDeleteJobBtn.disabled = false;
+    }
+    deleteJobInput.addEventListener("input", () => {
+      confirmDeleteJobBtn.disabled = deleteJobInput.value !== "DELETE";
+    });
+    cancelDeleteJobBtn.addEventListener("click", closeDeleteJobModal);
+    deleteJobModal.addEventListener("click", event => {
+      if (event.target === deleteJobModal) closeDeleteJobModal();
+    });
+    confirmDeleteJobBtn.addEventListener("click", async () => {
+      const job = pendingDeleteJob;
+      if (!job || deleteJobInput.value !== "DELETE" || confirmDeleteJobBtn.disabled) return;
+      confirmDeleteJobBtn.disabled = true;
+      cancelDeleteJobBtn.disabled = true;
+      confirmDeleteJobBtn.textContent = "Deleting…";
+      try {
+        if (isDesktopApp) {
+          const invoke = getInvoke();
+          if (!invoke) throw new Error("Desktop delete service is unavailable. Restart HuntSense and try again.");
+          await invoke("delete_processing_recording", { jobId: job.id });
+        } else {
+          const { data: sourceJob, error: lookupError } = await supabase
+            .from("video_processing_jobs").select("id,source_path")
+            .eq("id", job.id).eq("user_id", currentUser.id).single();
+          if (lookupError || !sourceJob) throw new Error(lookupError?.message || "Recording not found.");
+          const { error: storageError } = await supabase.storage.from(VIDEO_BUCKET).remove([sourceJob.source_path]);
+          if (storageError) throw new Error("Could not delete the original recording: " + storageError.message);
+          const { error: rowError } = await supabase.from("video_processing_jobs")
+            .delete().eq("id", job.id).eq("user_id", currentUser.id);
+          if (rowError) throw new Error("Recording file was deleted, but its processing entry could not be removed: " + rowError.message);
+        }
+        closeDeleteJobModal();
+        statusMsg.textContent = "Recording deleted.";
+        await loadMatches();
+      } catch (error) {
+        confirmDeleteJobBtn.textContent = "Delete";
+        confirmDeleteJobBtn.disabled = false;
+        cancelDeleteJobBtn.disabled = false;
+        statusMsg.textContent = error?.message || "Could not delete this recording.";
+      }
+    });
 
     addBtn.addEventListener("click", () => {
       fileInput.value = "";
