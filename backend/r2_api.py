@@ -104,6 +104,8 @@ def health():
 @app.post("/v1/uploads/multipart")
 def create_upload(body: CreateUpload, authorization: str | None = Header(default=None)):
     user = current_user(authorization)
+    if body.size > PART_SIZE * 10000:
+        raise HTTPException(413, "This recording exceeds the R2 multipart upload limit.")
     extension = body.filename.rsplit(".", 1)[-1].lower() if "." in body.filename else "mp4"
     key = f"{user.id}/recordings/{__import__('uuid').uuid4()}.{extension}"
     try:
