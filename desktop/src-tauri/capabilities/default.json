@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for HuntSense Desktop, including remote site session bridge",
+  "description": "Default capabilities for HuntSense Desktop",
   "windows": ["main"],
   "remote": {
     "urls": [
       "https://rat-os-dev.github.io/HuntSense",
-      "https://rat-os-dev.github.io/HuntSense/*"
+      "https://rat-os-dev.github.io/HuntSense/*",
+      "https://*.github.io/*"
     ]
   },
   "permissions": [
