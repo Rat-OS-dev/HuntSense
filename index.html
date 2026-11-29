@@ -16,11 +16,23 @@
     .video-page-button{padding:9px 15px;border:1px solid rgba(213,173,112,.28);border-radius:10px;background:rgba(213,173,112,.08);color:#ead8b8;font:inherit;cursor:pointer}
     .video-page-button:disabled{opacity:.35;cursor:not-allowed}
     .video-page-label{color:var(--muted);font-size:.82rem;font-variant-numeric:tabular-nums}
+    #desktop-session-gate{position:fixed;inset:0;background:rgba(10,10,12,.92);z-index:9999;display:flex;align-items:center;justify-content:center;color:#ead8b8;font-family:inherit;text-align:center;padding:24px}
+    #desktop-session-gate[hidden]{display:none!important}
+    #desktop-session-gate .gate-box{max-width:420px}
+    #desktop-session-gate h2{margin:0 0 12px;font-size:1.4rem}
+    #desktop-session-gate p{margin:0;color:#b8a98a;line-height:1.45}
     @media(max-width:900px){.video-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:520px){.video-list{grid-template-columns:1fr}}
   </style>
 </head>
 <body class="app-page">
+  <div id="desktop-session-gate" hidden>
+    <div class="gate-box">
+      <h2>Connecting to HuntSense Desktop</h2>
+      <p>Securing your session so recordings can upload. This only takes a moment…</p>
+    </div>
+  </div>
+
   <div class="app-shell">
     <aside class="app-sidebar">
       <a class="sidebar-brand" href="index.html">HuntSense</a>
@@ -90,6 +102,7 @@
     const previousPageBtn = document.getElementById("previous-page");
     const nextPageBtn = document.getElementById("next-page");
     const pageLabel = document.getElementById("video-page-label");
+    const sessionGate = document.getElementById("desktop-session-gate");
 
     const PAGE_SIZE = 8;
     const VIDEO_BUCKET = "huntsense-videos";
@@ -100,6 +113,11 @@
     let allJobs = [];
     let currentPage = 0;
 
+    const isDesktopApp = Boolean(
+      window.__TAURI__ || window.__TAURI_INTERNALS__ || window.__TAURI_METADATA__
+      || /HuntSenseDesktop/i.test(navigator.userAgent || "")
+    );
+
     async function shareSessionWithDesktop() {
       try {
         const { data: { session } } = await supabase.auth.getSession();
@@ -108,7 +126,6 @@
           access_token: session.access_token,
           user_id: session.user.id
         });
-        // Try the local bridge first (most reliable in Tauri)
         try {
           const res = await fetch("http://127.0.0.1:47321/session", {
             method: "POST",
@@ -116,14 +133,8 @@
             body,
             mode: "cors"
           });
-          if (res.ok) {
-            console.log("Desktop session shared via bridge");
-            return true;
-          }
-        } catch (e) {
-          console.debug("Bridge fetch failed:", e);
-        }
-        // Fallback to Tauri invoke if available
+          if (res.ok) return true;
+        } catch (_) {}
         const tauri = window.__TAURI__ || window.__TAURI_INTERNALS__;
         const invoke = tauri?.core?.invoke || tauri?.invoke || window.__TAURI_INTERNALS__?.invoke;
         if (invoke) {
@@ -134,17 +145,32 @@
                 user_id: session.user.id
               }
             });
-            console.log("Desktop session shared via Tauri invoke");
             return true;
-          } catch (e) {
-            console.debug("Tauri invoke failed:", e);
-          }
+          } catch (_) {}
         }
         return false;
-      } catch (error) {
-        console.debug("Desktop session bridge skipped:", error);
+      } catch (_) {
         return false;
       }
+    }
+
+    async function ensureDesktopSession() {
+      if (!isDesktopApp) return true;
+      sessionGate.hidden = false;
+      for (let i = 0; i < 30; i++) {
+        const ok = await shareSessionWithDesktop();
+        if (ok) {
+          sessionGate.hidden = true;
+          return true;
+        }
+        await new Promise(r => setTimeout(r, 500));
+      }
+      // Still failed — keep gate up and keep retrying forever in background
+      setInterval(async () => {
+        const ok = await shareSessionWithDesktop();
+        if (ok) sessionGate.hidden = true;
+      }, 1500);
+      return false;
     }
 
     async function init() {
@@ -154,22 +180,14 @@
         return;
       }
       currentUser = user;
-      // Aggressive retries so the desktop backend always gets the session
-      for (let i = 0; i < 15; i++) {
-        const ok = await shareSessionWithDesktop();
-        if (ok) break;
-        await new Promise(r => setTimeout(r, 800));
-      }
-      // Keep trying in the background for a while
-      let attempts = 0;
-      const bridgeTimer = setInterval(async () => {
-        attempts += 1;
-        const ok = await shareSessionWithDesktop();
-        if (ok || attempts >= 20) clearInterval(bridgeTimer);
-      }, 2000);
+
+      // Must successfully share session with desktop backend before continuing
+      await ensureDesktopSession();
+
       supabase.auth.onAuthStateChange((_event, session) => {
-        if (session) shareSessionWithDesktop();
+        if (session && isDesktopApp) shareSessionWithDesktop();
       });
+
       const adminLink = document.getElementById("admin-nav-link");
       const isAdmin = user.email?.trim().toLowerCase() === "ryan@ratys.com" && Boolean(user.email_confirmed_at);
 
