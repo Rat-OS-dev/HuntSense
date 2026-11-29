@@ -118,52 +118,24 @@
       || /HuntSenseDesktop/i.test(navigator.userAgent || "")
     );
 
-    async function checkBackendHasSession() {
-      try {
-        const res = await fetch("http://127.0.0.1:47321/status", { method: "GET", mode: "cors" });
-        if (!res.ok) return false;
-        const text = (await res.text()).trim();
-        return text === "ok";
-      } catch (_) {
-        return false;
-      }
+    function getInvoke() {
+      const tauri = window.__TAURI__ || window.__TAURI_INTERNALS__;
+      return tauri?.core?.invoke || tauri?.invoke || window.__TAURI_INTERNALS__?.invoke;
     }
 
     async function shareSessionWithDesktop() {
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (!session?.access_token || !session.user?.id) return false;
-        const body = JSON.stringify({
-          access_token: session.access_token,
-          user_id: session.user.id
+        const invoke = getInvoke();
+        if (!invoke) return false;
+        await invoke("set_supabase_session", {
+          payload: {
+            access_token: session.access_token,
+            user_id: session.user.id
+          }
         });
-
-        // Prefer Tauri invoke
-        const tauri = window.__TAURI__ || window.__TAURI_INTERNALS__;
-        const invoke = tauri?.core?.invoke || tauri?.invoke || window.__TAURI_INTERNALS__?.invoke;
-        if (invoke) {
-          try {
-            await invoke("set_supabase_session", {
-              payload: {
-                access_token: session.access_token,
-                user_id: session.user.id
-              }
-            });
-          } catch (_) {}
-        }
-
-        // Also try local bridge
-        try {
-          await fetch("http://127.0.0.1:47321/session", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body,
-            mode: "cors"
-          });
-        } catch (_) {}
-
-        // Confirm the backend actually has it
-        return await checkBackendHasSession();
+        return true;
       } catch (_) {
         return false;
       }
@@ -173,14 +145,14 @@
       if (!isDesktopApp) return true;
       sessionGate.hidden = false;
 
-      // Keep trying until the backend confirms it has the session
+      // Keep trying until Tauri IPC confirms the session was saved in the app
       while (true) {
         const ok = await shareSessionWithDesktop();
         if (ok) {
           sessionGate.hidden = true;
           return true;
         }
-        await new Promise(r => setTimeout(r, 600));
+        await new Promise(r => setTimeout(r, 700));
       }
     }
 
@@ -192,7 +164,7 @@
       }
       currentUser = user;
 
-      // Block until backend confirms session (uploads will work)
+      // Block until the desktop app has the session via Tauri IPC
       await ensureDesktopSession();
 
       supabase.auth.onAuthStateChange((_event, session) => {
