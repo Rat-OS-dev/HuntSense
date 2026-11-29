@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::{Read, Write, BufWriter},
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -286,8 +286,9 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let bucket = Bucket::new(R2_BUCKET, region, credentials)
         .map_err(|e| format!("Could not open R2 bucket: {e}"))?;
 
+    // With the sync feature, put_object is the blocking method
     let response = bucket
-        .put_object_blocking(&object_name, &bytes)
+        .put_object(&object_name, &bytes)
         .map_err(|e| format!("R2 upload failed: {e}"))?;
 
     if response.status_code() != 200 {
@@ -543,17 +544,16 @@ fn capture_system_audio_to_wav(path: &Path, stop: Arc<AtomicBool>) -> Result<(),
     Ok(())
 }
 
-fn build_stream<T, F, W>(
+fn build_stream<T, F>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    writer: Arc<Mutex<Option<hound::WavWriter<W>>>>,
+    writer: Arc<Mutex<Option<hound::WavWriter<BufWriter<File>>>>>,
     err_flag: Arc<Mutex<Option<String>>>,
     convert: F,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + Send + 'static,
     F: Fn(T) -> i16 + Send + Sync + 'static,
-    W: std::io::Write + std::io::Seek + Send + 'static,
 {
     let convert = Arc::new(convert);
     let convert_cb = convert.clone();
