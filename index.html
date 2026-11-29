@@ -108,24 +108,39 @@
           access_token: session.access_token,
           user_id: session.user.id
         });
+        // Try the local bridge first (most reliable in Tauri)
         try {
           const res = await fetch("http://127.0.0.1:47321/session", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body
+            body,
+            mode: "cors"
           });
-          if (res.ok) return true;
-        } catch (_) {}
+          if (res.ok) {
+            console.log("Desktop session shared via bridge");
+            return true;
+          }
+        } catch (e) {
+          console.debug("Bridge fetch failed:", e);
+        }
+        // Fallback to Tauri invoke if available
         const tauri = window.__TAURI__ || window.__TAURI_INTERNALS__;
         const invoke = tauri?.core?.invoke || tauri?.invoke || window.__TAURI_INTERNALS__?.invoke;
-        if (!invoke) return false;
-        await invoke("set_supabase_session", {
-          payload: {
-            access_token: session.access_token,
-            user_id: session.user.id
+        if (invoke) {
+          try {
+            await invoke("set_supabase_session", {
+              payload: {
+                access_token: session.access_token,
+                user_id: session.user.id
+              }
+            });
+            console.log("Desktop session shared via Tauri invoke");
+            return true;
+          } catch (e) {
+            console.debug("Tauri invoke failed:", e);
           }
-        });
-        return true;
+        }
+        return false;
       } catch (error) {
         console.debug("Desktop session bridge skipped:", error);
         return false;
@@ -139,13 +154,19 @@
         return;
       }
       currentUser = user;
-      await shareSessionWithDesktop();
+      // Aggressive retries so the desktop backend always gets the session
+      for (let i = 0; i < 15; i++) {
+        const ok = await shareSessionWithDesktop();
+        if (ok) break;
+        await new Promise(r => setTimeout(r, 800));
+      }
+      // Keep trying in the background for a while
       let attempts = 0;
       const bridgeTimer = setInterval(async () => {
         attempts += 1;
         const ok = await shareSessionWithDesktop();
-        if (ok || attempts >= 10) clearInterval(bridgeTimer);
-      }, 1500);
+        if (ok || attempts >= 20) clearInterval(bridgeTimer);
+      }, 2000);
       supabase.auth.onAuthStateChange((_event, session) => {
         if (session) shareSessionWithDesktop();
       });
