@@ -181,6 +181,7 @@ fn apply_session(app: &tauri::AppHandle, payload: SessionPayload) -> Result<(), 
     let path = session_path(app)?;
     let raw = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     fs::write(path, raw).map_err(|e| format!("Could not save session: {e}"))?;
+    notify(app, "Signed in to desktop", "Your session was saved. Recordings will now upload.");
     Ok(())
 }
 
@@ -193,18 +194,28 @@ fn start_session_bridge(app: tauri::AppHandle) {
     thread::spawn(move || {
         let bind = format!("127.0.0.1:{SESSION_BRIDGE_PORT}");
         let Ok(listener) = TcpListener::bind(&bind) else {
+            notify(&app, "Session bridge failed", "Could not start local session server.");
             return;
         };
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
-            let mut buf = [0u8; 65536];
-            let Ok(n) = stream.read(&mut buf) else {
-                continue;
-            };
-            if n == 0 {
-                continue;
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() > 200 {
+                            break;
+                        }
+                        if buf.len() > 65536 { break; }
+                    }
+                    Err(_) => break,
+                }
             }
-            let req = String::from_utf8_lossy(&buf[..n]);
+            if buf.is_empty() { continue; }
+            let req = String::from_utf8_lossy(&buf);
             let cors = concat!(
                 "Access-Control-Allow-Origin: *\r\n",
                 "Access-Control-Allow-Methods: POST, OPTIONS\r\n",
@@ -215,7 +226,7 @@ fn start_session_bridge(app: tauri::AppHandle) {
                 let _ = stream.write_all(resp.as_bytes());
                 continue;
             }
-            if !req.starts_with("POST /session") {
+            if !req.contains("POST /session") {
                 let resp = format!("HTTP/1.1 404 Not Found\r\n{cors}\r\n");
                 let _ = stream.write_all(resp.as_bytes());
                 continue;
