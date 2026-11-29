@@ -235,6 +235,22 @@ def save_fight_clips(match_id,user_id,match_path,local_path,model_path):
     supabase.table("match_analyses").update({"timestamps":saved}).eq("id",match_id).execute()
     return len(saved)
 
+def processing_job_exists(jid):
+    result = supabase.table("video_processing_jobs").select("id").eq("id", jid).limit(1).execute()
+    return bool(result.data)
+
+def discard_created_matches(match_ids):
+    if not match_ids:
+        return
+    rows = supabase.table("match_analyses").select("id,video_path").in_("id", match_ids).execute().data or []
+    paths = [row["video_path"] for row in rows if row.get("video_path")]
+    if paths:
+        try:
+            supabase.storage.from_(BUCKET).remove(paths)
+        except Exception:
+            log.exception("Could not remove derived match files for deleted processing job")
+    supabase.table("match_analyses").delete().in_("id", match_ids).execute()
+
 def process_job(job):
     jid=job["id"]; uid=job["user_id"]; src=job["source_path"]
     work=Path(tempfile.mkdtemp(prefix="hs-"))
@@ -243,6 +259,9 @@ def process_job(job):
         log.info("Processing job %s for user %s, source %s", jid, uid, src)
         supabase.table("video_processing_jobs").update({"status":"processing","error_message":None}).eq("id",jid).execute()
         download_source(src,str(original))
+        if not processing_job_exists(jid):
+            log.info("Job %s was deleted while downloading; stopping.", jid)
+            return
         duration=probe(str(original))
         if duration>MAX_SECONDS+3:
             raise ValueError("Recording exceeds the 10-hour maximum.")
@@ -250,10 +269,17 @@ def process_job(job):
         compressed=work/"source-compressed.mp4"
         compress_source(str(original),str(compressed))
         duration,rounds=find_rounds(str(compressed))
+        if not processing_job_exists(jid):
+            log.info("Job %s was deleted during analysis; stopping.", jid)
+            return
         if not rounds:
             raise ValueError("No round-start screens were confidently detected. Original recording was kept for review.")
         created=[]
         for idx,(start,end) in enumerate(rounds,1):
+            if not processing_job_exists(jid):
+                log.info("Job %s was deleted during match extraction; cleaning partial results.", jid)
+                discard_created_matches(created)
+                return
             out=work/f"match-{idx:02d}.mp4"
             encode_segment(str(compressed),start,end,str(out))
             storage=f"{uid}/matches/{jid}/match-{idx:02d}.mp4"
@@ -278,6 +304,10 @@ def process_job(job):
                 f"Check the original object: {str(cleanup_exc)[:500]}"
             )
             log.exception("Job %s: original cleanup failed; keeping source",jid)
+        if not processing_job_exists(jid):
+            log.info("Job %s was deleted before completion; cleaning partial results.", jid)
+            discard_created_matches(created)
+            return
         message=(
             f"{len(created)} match video(s) extracted from the recording. "
             f"Each starts at the Rise Up screen and ends at the lobby/menu screen. "
@@ -287,10 +317,13 @@ def process_job(job):
             "status":"completed","error_message":message
         }).eq("id",jid).execute()
     except Exception as exc:
-        log.exception("Job %s failed",jid)
-        supabase.table("video_processing_jobs").update({
-            "status":"failed","error_message":str(exc)[:1500]
-        }).eq("id",jid).execute()
+        if not processing_job_exists(jid):
+            log.info("Job %s was deleted; suppressing failure update.", jid)
+        else:
+            log.exception("Job %s failed",jid)
+            supabase.table("video_processing_jobs").update({
+                "status":"failed","error_message":str(exc)[:1500]
+            }).eq("id",jid).execute()
     finally:
         # Remove the entire per-job workspace, including nested temp folders/files.
         try:
