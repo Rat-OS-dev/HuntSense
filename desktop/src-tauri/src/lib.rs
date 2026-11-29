@@ -98,7 +98,7 @@ pub fn run() {
                         notify(
                             &app_handle,
                             "Recording started",
-                            "HuntSense is recording this Hunt: Showdown session. It will stop when the game closes.",
+                            "HuntSense is recording this Hunt: Showdown session. It stops only when you fully quit the game.",
                         );
                         let recording_dir = app_handle
                             .path()
@@ -135,17 +135,13 @@ pub fn run() {
                         }
                     }
 
-                    let wait_deadline = Instant::now() + Duration::from_secs(30);
-                    while is_pid_running(game_pid) && Instant::now() < wait_deadline {
-                        if !game_window_still_open(game_pid) {
-                            break;
-                        }
+                    while is_pid_running(game_pid) {
                         thread::sleep(GAME_POLL);
                     }
                     notify(
                         &app_handle,
                         "Hunt: Showdown closed",
-                        "Recording stopped. If upload is enabled, it runs next.",
+                        "Recording stopped because the game process exited.",
                     );
                 }
                 thread::sleep(GAME_POLL);
@@ -379,10 +375,6 @@ fn is_wayland() -> bool {
         .unwrap_or(false)
 }
 
-fn game_window_still_open(pid: Pid) -> bool {
-    find_game_window(pid).is_some()
-}
-
 fn find_game_window(pid: Pid) -> Option<Window> {
     let target_pid = pid.as_u32();
     Window::all().ok()?.into_iter().find(|window| {
@@ -445,7 +437,9 @@ fn capture_system_audio_to_wav(path: &Path, stop: Arc<AtomicBool>) -> Result<(),
         #[cfg(target_os = "windows")]
         {
             host.default_output_device()
-                .ok_or_else(|| "No default playback device found for system audio capture.".to_string())?
+                .ok_or_else(|| {
+                    "No default playback device found for system audio capture.".to_string()
+                })?
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -773,22 +767,12 @@ fn stream_window_frames(
         .map_err(|e| format!("Could not write video frame: {e}"))?;
     let mut frames: u64 = 1;
 
-    let mut missed_captures: u32 = 0;
+    // Stop only when the Hunt process exits — switching windows / focus must NOT end recording.
     while is_pid_running(pid) {
-        if !game_window_still_open(pid) {
-            break;
-        }
         let loop_started = Instant::now();
         let frame = match window.capture_image() {
-            Ok(frame) => {
-                missed_captures = 0;
-                frame
-            }
+            Ok(frame) => frame,
             Err(_) => {
-                missed_captures += 1;
-                if missed_captures >= 5 {
-                    break;
-                }
                 thread::sleep(FRAME_INTERVAL);
                 continue;
             }
@@ -796,7 +780,8 @@ fn stream_window_frames(
         let fw = frame.width() & !1;
         let fh = frame.height() & !1;
         if fw != width || fh != height {
-            break;
+            thread::sleep(FRAME_INTERVAL);
+            continue;
         }
         let pixels = frame.as_raw();
         let slice = if pixels.len() >= expected {
