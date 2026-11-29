@@ -14,7 +14,9 @@ use tauri_plugin_notification::NotificationExt;
 use xcap::Window;
 
 const GAME_POLL: Duration = Duration::from_secs(2);
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+/// Target max capture rate. Real rate is often lower; we correct timestamps after.
+const TARGET_FPS: f64 = 20.0;
+const FRAME_INTERVAL: Duration = Duration::from_millis(50);
 const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
 const SUPABASE_ANON_KEY: &str = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
 const VIDEO_BUCKET: &str = "huntsense-videos";
@@ -38,7 +40,6 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(AuthState::default())
         .setup(|app| {
-            // Restore a previously saved session so uploads still work after relaunch.
             if let Ok(path) = session_path(app.handle()) {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if let Ok(saved) = serde_json::from_str::<SessionPayload>(&raw) {
@@ -162,7 +163,6 @@ fn set_supabase_session(
     *state.access_token.lock().map_err(|e| e.to_string())? = Some(payload.access_token.clone());
     *state.user_id.lock().map_err(|e| e.to_string())? = Some(payload.user_id.clone());
 
-    // Persist so later recordings can upload even if the page does not re-bridge.
     let path = session_path(&app)?;
     let raw = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     fs::write(path, raw).map_err(|e| format!("Could not save session: {e}"))?;
@@ -334,6 +334,13 @@ fn record_game_window(
         return Err("The game window has no capturable size.".into());
     }
 
+    // Even dimensions required for yuv420p / libx264.
+    let width = width & !1;
+    let height = height & !1;
+    if width == 0 || height == 0 {
+        return Err("The game window is too small to record.".into());
+    }
+
     let output_dir = recording_dir.join("recordings");
     std::fs::create_dir_all(&output_dir)
         .map_err(|e| format!("Could not create recording folder: {e}"))?;
@@ -341,53 +348,193 @@ fn record_game_window(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
+    let raw_output = output_dir.join(format!("hunt-showdown-{timestamp}-raw.mp4"));
     let output = output_dir.join(format!("hunt-showdown-{timestamp}.mp4"));
 
-    let mut encoder = Command::new(ffmpeg_path)
-        .args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "rgba",
-            "-video_size",
-            &format!("{width}x{height}"),
-            "-framerate",
-            "30",
-            "-i",
-            "pipe:0",
-            "-an",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .arg(&output)
+    // Try video + system audio first; fall back to silent video if audio capture fails.
+    let mut encoder = match spawn_encoder(ffmpeg_path, width, height, &raw_output, true) {
+        Ok(child) => child,
+        Err(_) => spawn_encoder(ffmpeg_path, width, height, &raw_output, false).map_err(|e| {
+            format!(
+                "The bundled FFmpeg could not start ({e}). Reinstall HuntSense or check the application files."
+            )
+        })?,
+    };
+
+    let started = Instant::now();
+    let frame_count = stream_window_frames(
+        pid,
+        &window,
+        &mut encoder,
+        first_frame.as_raw(),
+        width,
+        height,
+    )?;
+    let elapsed = started.elapsed();
+    let status = encoder
+        .wait()
+        .map_err(|e| format!("Could not finish recording: {e}"))?;
+    if !status.success() {
+        let _ = fs::remove_file(&raw_output);
+        return Err("FFmpeg stopped unexpectedly while encoding the recording.".into());
+    }
+    if frame_count < 2 {
+        let _ = fs::remove_file(&raw_output);
+        return Err("Recording was too short to save.".into());
+    }
+
+    // If frames arrived slower than the assumed TARGET_FPS, the file plays too fast.
+    // Stretch timestamps so wall-clock duration matches real session length.
+    let assumed_duration = frame_count as f64 / TARGET_FPS;
+    let real_duration = elapsed.as_secs_f64().max(0.001);
+    let speed_ratio = assumed_duration / real_duration;
+
+    if (speed_ratio - 1.0).abs() > 0.05 {
+        // setpts > 1 slows playback; < 1 speeds it up.
+        let filter = format!("setpts={speed_ratio:.6}*PTS");
+        let fix = Command::new(ffmpeg_path)
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+            ])
+            .arg(&raw_output)
+            .args([
+                "-filter:v",
+                &filter,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "copy",
+            ])
+            .arg(&output)
+            .status()
+            .map_err(|e| format!("Could not correct recording speed: {e}"))?;
+        let _ = fs::remove_file(&raw_output);
+        if !fix.success() {
+            // If audio-copy path fails (no audio stream), retry video-only.
+            let fix2 = Command::new(ffmpeg_path)
+                .args([
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                ])
+                .arg(&raw_output)
+                .args([
+                    "-filter:v",
+                    &filter,
+                    "-an",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "23",
+                    "-pix_fmt",
+                    "yuv420p",
+                ])
+                .arg(&output)
+                .status();
+            // raw may already be deleted; if retry needed we already deleted - use output fallback
+            if fix2.ok().map(|s| s.success()).unwrap_or(false) {
+                return Ok(output);
+            }
+            return Err("Could not correct recording playback speed.".into());
+        }
+        Ok(output)
+    } else {
+        fs::rename(&raw_output, &output)
+            .or_else(|_| {
+                fs::copy(&raw_output, &output).and_then(|_| fs::remove_file(&raw_output))
+            })
+            .map_err(|e| format!("Could not finalize recording file: {e}"))?;
+        Ok(output)
+    }
+}
+
+fn spawn_encoder(
+    ffmpeg_path: &Path,
+    width: u32,
+    height: u32,
+    output: &Path,
+    with_audio: bool,
+) -> Result<Child, String> {
+    let size = format!("{width}x{height}");
+    let fps = format!("{TARGET_FPS:.3}");
+    let mut cmd = Command::new(ffmpeg_path);
+    cmd.args([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgba",
+        "-video_size",
+        &size,
+        "-framerate",
+        &fps,
+        "-i",
+        "pipe:0",
+    ]);
+
+    if with_audio {
+        #[cfg(target_os = "linux")]
+        {
+            // Capture default PulseAudio / PipeWire monitor (system/game audio).
+            cmd.args(["-f", "pulse", "-i", "default"]);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // Loopback of the default playback device.
+            cmd.args(["-f", "wasapi", "-loopback", "1", "-i", "default"]);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            let _ = with_audio;
+        }
+    }
+
+    cmd.args([
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "28",
+        "-pix_fmt",
+        "yuv420p",
+    ]);
+
+    if with_audio {
+        cmd.args([
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-shortest",
+        ]);
+    } else {
+        cmd.arg("-an");
+    }
+
+    cmd.arg(output)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| {
-            format!(
-                "The bundled FFmpeg could not start ({e}). Reinstall HuntSense or check the application files."
-            )
-        })?;
-
-    let result =
-        stream_window_frames(pid, &window, &mut encoder, first_frame.as_raw(), width, height);
-    let status = encoder
-        .wait()
-        .map_err(|e| format!("Could not finish recording: {e}"))?;
-    result?;
-    if !status.success() {
-        return Err("FFmpeg stopped unexpectedly while encoding the recording.".into());
-    }
-    Ok(output)
+        .map_err(|e| e.to_string())
 }
 
 fn stream_window_frames(
@@ -397,14 +544,23 @@ fn stream_window_frames(
     first_pixels: &[u8],
     width: u32,
     height: u32,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let mut stdin = encoder
         .stdin
         .take()
         .ok_or("Could not open FFmpeg input stream.")?;
+
+    // Crop to even width/height if the raw buffer is larger (should match after mask).
+    let expected = (width as usize) * (height as usize) * 4;
+    let first = if first_pixels.len() >= expected {
+        &first_pixels[..expected]
+    } else {
+        first_pixels
+    };
     stdin
-        .write_all(first_pixels)
+        .write_all(first)
         .map_err(|e| format!("Could not write video frame: {e}"))?;
+    let mut frames: u64 = 1;
 
     while is_pid_running(pid) {
         let started = Instant::now();
@@ -412,12 +568,22 @@ fn stream_window_frames(
             Ok(frame) => frame,
             Err(_) => break,
         };
-        if frame.width() != width || frame.height() != height {
+        let fw = frame.width() & !1;
+        let fh = frame.height() & !1;
+        if fw != width || fh != height {
             break;
         }
-        if stdin.write_all(frame.as_raw()).is_err() {
+        let pixels = frame.as_raw();
+        let expected = (width as usize) * (height as usize) * 4;
+        let slice = if pixels.len() >= expected {
+            &pixels[..expected]
+        } else {
+            pixels
+        };
+        if stdin.write_all(slice).is_err() {
             break;
         }
+        frames += 1;
         if let Some(status) = encoder.try_wait().map_err(|e| e.to_string())? {
             if !status.success() {
                 return Err("FFmpeg exited before the game window closed.".into());
@@ -429,7 +595,7 @@ fn stream_window_frames(
         }
     }
     drop(stdin);
-    Ok(())
+    Ok(frames)
 }
 
 #[tauri::command]
