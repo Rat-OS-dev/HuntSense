@@ -17,8 +17,8 @@
     .video-page-button:disabled{opacity:.35;cursor:not-allowed}
     .video-page-label{color:var(--muted);font-size:.82rem;font-variant-numeric:tabular-nums}
     .processing-job{position:relative;padding-right:54px!important}
-    .processing-delete{position:absolute;right:12px;top:12px;width:30px;height:30px;border:1px solid rgba(213,173,112,.35);border-radius:8px;background:rgba(0,0,0,.18);color:#ead8b8;font-size:20px;line-height:1;cursor:pointer}
-    .processing-delete:hover{background:rgba(180,70,60,.22);border-color:rgba(220,110,100,.65)}
+    .processing-delete{position:absolute;right:10px;top:10px;display:grid;place-items:center;width:30px;height:30px;padding:0;border:0;border-radius:0;background:transparent;color:#ead8b8;font-size:25px;font-weight:400;line-height:1;cursor:pointer}
+    .processing-delete:hover{background:transparent;color:#e4776d}
     .delete-job-modal{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.72)}
     .delete-job-modal[hidden]{display:none}
     .delete-job-panel{width:min(420px,100%);padding:24px;border:1px solid rgba(213,173,112,.35);border-radius:14px;background:#171512;color:#ead8b8;box-shadow:0 20px 70px rgba(0,0,0,.5)}
@@ -406,7 +406,7 @@
         confirmDeleteJobBtn.textContent = "Delete";
         confirmDeleteJobBtn.disabled = false;
         cancelDeleteJobBtn.disabled = false;
-        statusMsg.textContent = error?.message || "Could not delete this recording.";
+        statusMsg.textContent = typeof error === "string" ? error : (error?.message || (error ? String(error) : "Could not delete this recording."));
       }
     });
 
