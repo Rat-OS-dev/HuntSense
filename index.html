@@ -29,7 +29,7 @@
   <div id="desktop-session-gate" hidden>
     <div class="gate-box">
       <h2>Connecting to HuntSense Desktop</h2>
-      <p>Securing your session so recordings can upload. This only takes a moment…</p>
+      <p id="gate-status">Securing your session so recordings can upload. This only takes a moment…</p>
     </div>
   </div>
 
@@ -103,6 +103,7 @@
     const nextPageBtn = document.getElementById("next-page");
     const pageLabel = document.getElementById("video-page-label");
     const sessionGate = document.getElementById("desktop-session-gate");
+    const gateStatus = document.getElementById("gate-status");
 
     const PAGE_SIZE = 8;
     const VIDEO_BUCKET = "huntsense-videos";
@@ -119,8 +120,13 @@
     );
 
     function getInvoke() {
-      const tauri = window.__TAURI__ || window.__TAURI_INTERNALS__;
-      return tauri?.core?.invoke || tauri?.invoke || window.__TAURI_INTERNALS__?.invoke;
+      try {
+        if (window.__TAURI__?.core?.invoke) return window.__TAURI__.core.invoke;
+        if (window.__TAURI__?.invoke) return window.__TAURI__.invoke;
+        if (window.__TAURI_INTERNALS__?.invoke) return window.__TAURI_INTERNALS__.invoke;
+        if (window.__TAURI_INTERNALS__?.core?.invoke) return window.__TAURI_INTERNALS__.core.invoke;
+      } catch (_) {}
+      return null;
     }
 
     async function shareSessionWithDesktop() {
@@ -145,15 +151,23 @@
       if (!isDesktopApp) return true;
       sessionGate.hidden = false;
 
-      // Keep trying until Tauri IPC confirms the session was saved in the app
-      while (true) {
+      // Try for ~8 seconds, then let the user through so they aren't stuck
+      for (let i = 0; i < 12; i++) {
         const ok = await shareSessionWithDesktop();
         if (ok) {
           sessionGate.hidden = true;
           return true;
         }
-        await new Promise(r => setTimeout(r, 700));
+        if (gateStatus) gateStatus.textContent = "Securing your session… (" + (i + 1) + ")";
+        await new Promise(r => setTimeout(r, 650));
       }
+
+      // Unblock the UI — keep retrying quietly in the background
+      sessionGate.hidden = true;
+      setInterval(async () => {
+        await shareSessionWithDesktop();
+      }, 2500);
+      return false;
     }
 
     async function init() {
@@ -164,7 +178,7 @@
       }
       currentUser = user;
 
-      // Block until the desktop app has the session via Tauri IPC
+      // Try to share; don't block forever
       await ensureDesktopSession();
 
       supabase.auth.onAuthStateChange((_event, session) => {
