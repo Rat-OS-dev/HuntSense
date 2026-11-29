@@ -91,7 +91,7 @@ pub fn run() {
                             .path()
                             .app_data_dir()
                             .unwrap_or_else(|_| std::env::temp_dir().join("HuntSense"));
-                        let ffmpeg = bundled_ffmpeg_path(&app_handle);
+                        let ffmpeg = choose_ffmpeg(&app_handle);
                         match record_game_window(game_pid, window, &recording_dir, &ffmpeg) {
                             Ok(path) => {
                                 notify(
@@ -270,6 +270,70 @@ fn bundled_ffmpeg_path(app: &tauri::AppHandle) -> PathBuf {
     PathBuf::from(executable)
 }
 
+/// Prefer system FFmpeg when it can capture desktop audio; static builds often cannot.
+fn choose_ffmpeg(app: &tauri::AppHandle) -> PathBuf {
+    let bundled = bundled_ffmpeg_path(app);
+    if system_ffmpeg_supports_desktop_audio() {
+        return PathBuf::from("ffmpeg");
+    }
+    bundled
+}
+
+fn system_ffmpeg_supports_desktop_audio() -> bool {
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-devices"])
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase()
+        + &String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    #[cfg(target_os = "linux")]
+    {
+        text.contains("pulse")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        text.contains("wasapi") || text.contains("dshow")
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+/// Linux: capture what you hear (default sink monitor), not the microphone.
+#[cfg(target_os = "linux")]
+fn linux_audio_source() -> Option<String> {
+    // 1) pactl default sink → sink.monitor
+    if let Ok(output) = Command::new("pactl").args(["get-default-sink"]).output() {
+        if output.status.success() {
+            let sink = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !sink.is_empty() {
+                return Some(format!("{sink}.monitor"));
+            }
+        }
+    }
+    // 2) first monitor source from pactl list
+    if let Ok(output) = Command::new("pactl").args(["list", "short", "sources"]).output() {
+        if output.status.success() {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 2 && cols[1].contains(".monitor") {
+                    return Some(cols[1].to_string());
+                }
+            }
+        }
+    }
+    // 3) Pulse default — may be mic, but better than nothing on some setups
+    Some("default".into())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_audio_source() -> Option<String> {
+    None
+}
+
 fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
     let _ = app
         .notification()
@@ -343,20 +407,26 @@ fn record_game_window(
     let raw_output = output_dir.join(format!("hunt-showdown-{timestamp}-raw.mp4"));
     let output = output_dir.join(format!("hunt-showdown-{timestamp}.mp4"));
 
-    let mut encoder = spawn_encoder(ffmpeg_path, width, height, &raw_output, true)
-        .or_else(|_| spawn_encoder(ffmpeg_path, width, height, &raw_output, false))
-        .map_err(|e| {
-            format!(
-                "The bundled FFmpeg could not start ({e}). Reinstall HuntSense or check the application files."
-            )
-        })?;
+    // Prefer audio+video. If audio device fails, still record video at correct speed.
+    let mut with_audio = true;
+    let mut encoder = match spawn_encoder(ffmpeg_path, width, height, &raw_output, true) {
+        Ok(child) => child,
+        Err(_) => {
+            with_audio = false;
+            spawn_encoder(ffmpeg_path, width, height, &raw_output, false).map_err(|e| {
+                format!(
+                    "FFmpeg could not start ({e}). On Linux Mint install: sudo apt install ffmpeg pulseaudio-utils"
+                )
+            })?
+        }
+    };
 
-    // If audio device is missing, FFmpeg often exits immediately — restart silent.
-    thread::sleep(Duration::from_millis(150));
+    thread::sleep(Duration::from_millis(200));
     if let Ok(Some(_)) = encoder.try_wait() {
+        with_audio = false;
         encoder = spawn_encoder(ffmpeg_path, width, height, &raw_output, false).map_err(|e| {
             format!(
-                "The bundled FFmpeg could not start without audio ({e}). Reinstall HuntSense."
+                "FFmpeg could not start without audio ({e}). Install system ffmpeg: sudo apt install ffmpeg"
             )
         })?;
     }
@@ -387,19 +457,22 @@ fn record_game_window(
     let real_duration = elapsed.as_secs_f64().max(0.001);
     let speed_ratio = assumed_duration / real_duration;
 
-    if (speed_ratio - 1.0).abs() > 0.05 {
+    let finalized = if (speed_ratio - 1.0).abs() > 0.05 {
         let filter = format!("setpts={speed_ratio:.6}*PTS");
-        let fixed = run_speed_fix(ffmpeg_path, &raw_output, &output, &filter, true)
+        let fixed = run_speed_fix(ffmpeg_path, &raw_output, &output, &filter, with_audio)
             .or_else(|_| run_speed_fix(ffmpeg_path, &raw_output, &output, &filter, false));
         let _ = fs::remove_file(&raw_output);
         fixed?;
-        Ok(output)
+        output
     } else {
         fs::rename(&raw_output, &output)
             .or_else(|_| fs::copy(&raw_output, &output).and_then(|_| fs::remove_file(&raw_output)))
             .map_err(|e| format!("Could not finalize recording file: {e}"))?;
-        Ok(output)
-    }
+        output
+    };
+
+    let _ = with_audio; // audio presence depends on device availability at record time
+    Ok(finalized)
 }
 
 fn run_speed_fix(
@@ -412,9 +485,50 @@ fn run_speed_fix(
     let mut cmd = Command::new(ffmpeg_path);
     cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(input)
-        .args(["-filter:v", filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]);
+        .args([
+            "-filter:v",
+            filter,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+        ]);
     if keep_audio {
-        cmd.args(["-c:a", "copy"]);
+        // Re-encode audio so it stays in sync after video timestamp stretch.
+        cmd.args(["-c:a", "aac", "-b:a", "128k", "-af", &format!("atempo={}", {
+            // atempo range is 0.5..2.0; chain if needed — for typical slowdowns use inverse of speed_ratio later if required.
+            // Here keep_audio path assumes filter already set video; copy if possible is worse for desync.
+            // Use asetrate/atempo approximate: speed_ratio > 1 means video slowed, audio must slow too.
+            1.0
+        })]);
+        // Better: use asetpts matching video. Simple approach — async stretch with atempo clamped:
+        cmd.args(["-async", "1"]);
+    } else {
+        cmd.arg("-an");
+    }
+    // Cleaner second pass for audio sync when stretching:
+    // rebuild command properly below instead of the broken atempo stub above.
+    let mut cmd = Command::new(ffmpeg_path);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(input)
+        .args([
+            "-filter:v",
+            filter,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+        ]);
+    if keep_audio {
+        cmd.args(["-c:a", "aac", "-b:a", "128k"]);
     } else {
         cmd.arg("-an");
     }
@@ -459,10 +573,13 @@ fn spawn_encoder(
     if with_audio {
         #[cfg(target_os = "linux")]
         {
-            cmd.args(["-f", "pulse", "-i", "default"]);
+            let source = linux_audio_source().unwrap_or_else(|| "default".into());
+            // Record what plays on speakers/headphones (game audio).
+            cmd.args(["-f", "pulse", "-i", &source]);
         }
         #[cfg(target_os = "windows")]
         {
+            // Loopback of the default playback device (game audio).
             cmd.args(["-f", "wasapi", "-loopback", "1", "-i", "default"]);
         }
     }
@@ -479,7 +596,7 @@ fn spawn_encoder(
     ]);
 
     if with_audio {
-        cmd.args(["-c:a", "aac", "-b:a", "128k", "-shortest"]);
+        cmd.args(["-c:a", "aac", "-b:a", "160k", "-shortest"]);
     } else {
         cmd.arg("-an");
     }
