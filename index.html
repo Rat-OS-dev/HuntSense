@@ -118,6 +118,17 @@
       || /HuntSenseDesktop/i.test(navigator.userAgent || "")
     );
 
+    async function checkBackendHasSession() {
+      try {
+        const res = await fetch("http://127.0.0.1:47321/status", { method: "GET", mode: "cors" });
+        if (!res.ok) return false;
+        const text = (await res.text()).trim();
+        return text === "ok";
+      } catch (_) {
+        return false;
+      }
+    }
+
     async function shareSessionWithDesktop() {
       try {
         const { data: { session } } = await supabase.auth.getSession();
@@ -127,7 +138,7 @@
           user_id: session.user.id
         });
 
-        // Prefer Tauri invoke (most reliable inside the desktop app)
+        // Prefer Tauri invoke
         const tauri = window.__TAURI__ || window.__TAURI_INTERNALS__;
         const invoke = tauri?.core?.invoke || tauri?.invoke || window.__TAURI_INTERNALS__?.invoke;
         if (invoke) {
@@ -138,22 +149,21 @@
                 user_id: session.user.id
               }
             });
-            return true;
           } catch (_) {}
         }
 
-        // Fallback local HTTP bridge
+        // Also try local bridge
         try {
-          const res = await fetch("http://127.0.0.1:47321/session", {
+          await fetch("http://127.0.0.1:47321/session", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body,
             mode: "cors"
           });
-          if (res.ok) return true;
         } catch (_) {}
 
-        return false;
+        // Confirm the backend actually has it
+        return await checkBackendHasSession();
       } catch (_) {
         return false;
       }
@@ -163,22 +173,15 @@
       if (!isDesktopApp) return true;
       sessionGate.hidden = false;
 
-      // Try for ~6 seconds, then let the user through so they aren't stuck
-      for (let i = 0; i < 12; i++) {
+      // Keep trying until the backend confirms it has the session
+      while (true) {
         const ok = await shareSessionWithDesktop();
         if (ok) {
           sessionGate.hidden = true;
           return true;
         }
-        await new Promise(r => setTimeout(r, 500));
+        await new Promise(r => setTimeout(r, 600));
       }
-
-      // Give up blocking — hide gate and keep retrying quietly in the background
-      sessionGate.hidden = true;
-      setInterval(async () => {
-        await shareSessionWithDesktop();
-      }, 2000);
-      return false;
     }
 
     async function init() {
@@ -189,7 +192,7 @@
       }
       currentUser = user;
 
-      // Try to share session; don't block forever
+      // Block until backend confirms session (uploads will work)
       await ensureDesktopSession();
 
       supabase.auth.onAuthStateChange((_event, session) => {
