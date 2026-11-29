@@ -3,7 +3,8 @@ from pathlib import Path
 import cv2
 import pytesseract
 import requests
-import base64
+import boto3
+from botocore.config import Config
 from google import genai
 from dotenv import load_dotenv
 from supabase import create_client
@@ -13,7 +14,6 @@ logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"))
 log=logging.getLogger("huntsense-processor")
 URL=os.getenv("SUPABASE_URL","https://rtyzudbbwoulrysvypql.supabase.co")
 KEY=os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_KEY")
-BUCKET="huntsense-videos"
 MAX_SECONDS=10*60*60
 supabase=create_client(URL, KEY) if KEY else None
 GEMINI_API_KEY=os.getenv("GEMINI_API_KEY")
@@ -21,10 +21,22 @@ ai_client=genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # Cloudflare R2
 R2_PUBLIC_BASE = os.getenv("R2_PUBLIC_URL", "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev").rstrip("/")
-R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "7827cb4cf3e5b4fef375d7176cbaf1f6")
-R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "546356265de52a9291c2fa432906cf2f")
-R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "98009b4c33341aa1ceeee11113c8c5cd86268c44c12a7e27fc0b7f2eafa0560c")
+R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"]
+R2_ACCESS_KEY_ID = os.environ["R2_ACCESS_KEY_ID"]
+R2_SECRET_ACCESS_KEY = os.environ["R2_SECRET_ACCESS_KEY"]
 R2_BUCKET = os.getenv("R2_BUCKET", "huntsense-videos")
+
+def r2_client():
+    return boto3.client(
+        "s3",
+        endpoint_url=f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
+        aws_access_key_id=R2_ACCESS_KEY_ID,
+        aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+        region_name="auto",
+        config=Config(signature_version="s3v4", retries={"max_attempts": 5}),
+    )
+
+r2 = r2_client()
 
 def run(cmd):
     result=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
@@ -51,73 +63,42 @@ def download_source(path,target):
         raise RuntimeError(f"Downloaded file is empty: {url}")
     log.info("Downloaded %s bytes from R2", size)
 
-def tus_upload(local_path, object_path, content_type="video/mp4"):
-    STORAGE_URL=URL.replace(".supabase.co",".storage.supabase.co")
-    endpoint=STORAGE_URL.rstrip("/")+"/storage/v1/upload/resumable"
-    headers={"apikey":KEY,"Authorization":"Bearer "+KEY,"Tus-Resumable":"1.0.0",
-             "Upload-Length":str(os.path.getsize(local_path)),"x-upsert":"true",
-             "Upload-Metadata":",".join(f"{k} {base64.b64encode(v.encode()).decode()}" for k,v in {
-                 "bucketName":BUCKET,"objectName":object_path,"contentType":content_type,"cacheControl":"3600"
-             }.items())}
-    response=requests.post(endpoint,headers=headers,timeout=60)
-    if response.status_code not in (201,202): raise RuntimeError("TUS create failed: "+response.text[:1000])
-    location=response.headers.get("Location")
-    if not location: raise RuntimeError("TUS server did not return an upload location")
-    if location.startswith("/"): location=STORAGE_URL.rstrip("/")+location
-    offset=0
-    with open(local_path,"rb") as source:
-        while True:
-            chunk=source.read(6*1024*1024)
-            if not chunk: break
-            patch_headers={"apikey":KEY,"Authorization":"Bearer "+KEY,"Tus-Resumable":"1.0.0",
-                           "Upload-Offset":str(offset),"Content-Type":"application/offset+octet-stream"}
-            patch=requests.patch(location,headers=patch_headers,data=chunk,timeout=300)
-            if patch.status_code not in (204,): raise RuntimeError("TUS chunk upload failed: "+patch.text[:1000])
-            offset=int(patch.headers.get("Upload-Offset",offset+len(chunk)))
-    return True
+def r2_upload(local_path, object_path, content_type="video/mp4"):
+    """Upload media directly to R2; boto3 automatically uses multipart for large files."""
+    from boto3.s3.transfer import TransferConfig
+    r2.upload_file(
+        str(local_path),
+        R2_BUCKET,
+        object_path,
+        ExtraArgs={"ContentType": content_type},
+        Config=TransferConfig(
+            multipart_threshold=64 * 1024 * 1024,
+            multipart_chunksize=64 * 1024 * 1024,
+            max_concurrency=4,
+            use_threads=True,
+        ),
+    )
+    log.info("Uploaded %s to R2", object_path)
 
 def verify_storage_object(object_path, local_path):
-    """Confirm an uploaded object exists in the bucket with the expected byte size."""
-    parent, _, filename = object_path.rpartition("/")
-    entries = supabase.storage.from_(BUCKET).list(
-        parent, {"search": filename, "limit": 100}
-    )
+    """Verify the R2 object size before creating its database record."""
+    try:
+        head = r2.head_object(Bucket=R2_BUCKET, Key=object_path)
+    except Exception as exc:
+        raise RuntimeError(f"Could not verify R2 object {object_path}: {exc}") from exc
     expected_size = os.path.getsize(local_path)
-    for entry in entries or []:
-        if entry.get("name") == filename:
-            metadata = entry.get("metadata") or {}
-            size = metadata.get("size")
-            if size is not None and int(size) == expected_size:
-                return True
-            raise RuntimeError(
-                f"Uploaded object {object_path} exists but its size could not be verified "
-                f"(expected {expected_size} bytes, got {size!r})."
-            )
-    return False
+    actual_size = int(head.get("ContentLength", -1))
+    if actual_size != expected_size:
+        raise RuntimeError(
+            f"R2 object size mismatch for {object_path}: expected {expected_size}, got {actual_size}."
+        )
+    return True
+
 
 def delete_source_after_verification(source_path):
-    """Delete the original full recording from R2 after matches are extracted."""
-    try:
-        import boto3
-        from botocore.config import Config
-        s3 = boto3.client(
-            "s3",
-            endpoint_url=f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
-            aws_access_key_id=R2_ACCESS_KEY_ID,
-            aws_secret_access_key=R2_SECRET_ACCESS_KEY,
-            config=Config(signature_version="s3v4"),
-            region_name="auto",
-        )
-        s3.delete_object(Bucket=R2_BUCKET, Key=source_path)
-        log.info("Deleted original full recording from R2: %s", source_path)
-    except Exception as e:
-        log.exception("Could not delete original from R2 (%s): %s", source_path, e)
-        raise
-    # Also try Supabase Storage in case it was uploaded there
-    try:
-        supabase.storage.from_(BUCKET).remove([source_path])
-    except Exception:
-        pass
+    """Delete the original full recording from R2 after match files are verified."""
+    r2.delete_object(Bucket=R2_BUCKET, Key=source_path)
+    log.info("Deleted original full recording from R2: %s", source_path)
 
 def probe(path):
     raw=run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",path])
@@ -244,7 +225,7 @@ def save_fight_clips(match_id,user_id,match_path,local_path,model_path):
                 except Exception: pass
             except Exception as exc:
                 log.warning("Gemini review failed for clip %s: %s",index,exc)
-        tus_upload(str(clip),path)
+        r2_upload(str(clip),path)
         supabase.table("video_fight_clips").insert({
             "match_id":match_id,"user_id":user_id,"storage_path":path,
             "start_sec":start,"end_sec":end,"analysis_notes":notes
@@ -265,9 +246,9 @@ def discard_created_matches(match_ids):
     paths = [row["video_path"] for row in rows if row.get("video_path")]
     if paths:
         try:
-            supabase.storage.from_(BUCKET).remove(paths)
+            r2.delete_objects(Bucket=R2_BUCKET, Delete={"Objects": [{"Key": key} for key in paths]})
         except Exception:
-            log.exception("Could not remove derived match files for deleted processing job")
+            log.exception("Could not remove derived match files from R2 for deleted processing job")
     supabase.table("match_analyses").delete().in_("id", match_ids).execute()
 
 def process_job(job):
@@ -302,9 +283,9 @@ def process_job(job):
             out=work/f"match-{idx:02d}.mp4"
             encode_segment(str(compressed),start,end,str(out))
             storage=f"{uid}/matches/{jid}/match-{idx:02d}.mp4"
-            tus_upload(str(out),storage)
+            r2_upload(str(out),storage)
             if not verify_storage_object(storage, str(out)):
-                raise RuntimeError(f"Uploaded match could not be verified in Supabase: {storage}")
+                raise RuntimeError(f"Uploaded match could not be verified in R2: {storage}")
             row=supabase.table("match_analyses").insert({
                 "user_id":uid,"video_path":storage,
                 "video_title":f'{Path(job["source_title"]).stem} - Match {idx}',
