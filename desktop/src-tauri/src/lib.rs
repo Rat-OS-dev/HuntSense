@@ -195,7 +195,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![hunt_game_running, set_supabase_session])
+        .invoke_handler(tauri::generate_handler![hunt_game_running, set_supabase_session, delete_processing_recording])
         .run(tauri::generate_context!())
         .expect("error while running HuntSense Desktop");
 }
@@ -232,6 +232,44 @@ fn apply_session(app: &tauri::AppHandle, payload: SessionPayload) -> Result<(), 
 #[tauri::command]
 fn set_supabase_session(app: tauri::AppHandle, payload: SessionPayload) -> Result<(), String> {
     apply_session(&app, payload)
+}
+
+#[tauri::command]
+fn delete_processing_recording(app: tauri::AppHandle, job_id: String) -> Result<(), String> {
+    let state = app.state::<AuthState>();
+    let token = state.access_token.lock().map_err(|e| e.to_string())?.clone()
+        .ok_or_else(|| "Please sign in again before deleting this recording.".to_string())?;
+    let user_id = state.user_id.lock().map_err(|e| e.to_string())?.clone()
+        .ok_or_else(|| "Please sign in again before deleting this recording.".to_string())?;
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(60))
+        .build().map_err(|e| format!("Could not start delete request: {e}"))?;
+    let job_url = format!("{SUPABASE_URL}/rest/v1/video_processing_jobs?id=eq.{}&user_id=eq.{}&select=source_path",
+        urlencoding::encode(&job_id), urlencoding::encode(&user_id));
+    let lookup = client.get(&job_url).header("Authorization", format!("Bearer {token}"))
+        .header("apikey", SUPABASE_ANON_KEY).send()
+        .map_err(|e| format!("Could not find the recording: {e}"))?;
+    if !lookup.status().is_success() { return Err(format!("Could not verify recording ownership ({})", lookup.status())); }
+    let rows: Vec<serde_json::Value> = lookup.json().map_err(|e| format!("Invalid processing job response: {e}"))?;
+    let source_path = rows.first().and_then(|row| row["source_path"].as_str())
+        .ok_or_else(|| "This processing recording no longer exists.".to_string())?;
+    if !source_path.starts_with(&format!("{user_id}/recordings/")) || source_path.contains("..") || source_path.starts_with('/') {
+        return Err("The recording path failed the ownership check.".into());
+    }
+    let region = Region::Custom { region: "auto".to_owned(), endpoint: format!("https://{}.r2.cloudflarestorage.com", R2_ACCOUNT_ID) };
+    let credentials = Credentials::new(Some(R2_ACCESS_KEY_ID), Some(R2_SECRET_ACCESS_KEY), None, None, None)
+        .map_err(|e| format!("R2 credentials error: {e}"))?;
+    let bucket = Bucket::new(R2_BUCKET, region, credentials).map_err(|e| format!("Could not open R2 bucket: {e}"))?;
+    let deleted = bucket.delete_object(source_path).map_err(|e| format!("Could not delete original recording from R2: {e}"))?;
+    if deleted.status_code() != 204 && deleted.status_code() != 200 {
+        return Err(format!("R2 did not confirm deletion ({}).", deleted.status_code()));
+    }
+    let delete_url = format!("{SUPABASE_URL}/rest/v1/video_processing_jobs?id=eq.{}&user_id=eq.{}",
+        urlencoding::encode(&job_id), urlencoding::encode(&user_id));
+    let response = client.delete(&delete_url).header("Authorization", format!("Bearer {token}"))
+        .header("apikey", SUPABASE_ANON_KEY).header("Prefer", "return=minimal").send()
+        .map_err(|e| format!("Recording file deleted, but job cleanup failed: {e}"))?;
+    if !response.status().is_success() { return Err(format!("Recording file deleted, but job cleanup failed ({}).", response.status())); }
+    Ok(())
 }
 
 fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
