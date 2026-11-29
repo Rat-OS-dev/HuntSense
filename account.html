@@ -28,12 +28,12 @@
   const platformText = document.getElementById("desktop-platform");
   const downloadLink = document.getElementById("desktop-download");
 
-  // Already inside HuntSense Desktop — don't show the download prompt.
+  // Website only — hide when already running inside HuntSense Desktop.
   const isDesktopApp = Boolean(
     window.__TAURI__
     || window.__TAURI_INTERNALS__
     || window.__TAURI_METADATA__
-    || navigator.userAgent.includes("HuntSense")
+    || /HuntSenseDesktop/i.test(navigator.userAgent || "")
   );
 
   if (isDesktopApp) {

@@ -19,11 +19,12 @@
         "height": 850,
         "minWidth": 900,
         "minHeight": 620,
-        "url": "https://rat-os-dev.github.io/HuntSense/"
+        "url": "https://rat-os-dev.github.io/HuntSense/",
+        "userAgent": "HuntSenseDesktop/0.1.2"
       }
     ],
     "security": {
-      "csp": "default-src 'self' https: data: blob:; script-src 'self' https: 'unsafe-inline' 'unsafe-eval'; style-src 'self' https: 'unsafe-inline'; connect-src 'self' https: wss: ipc: http://ipc.localhost; img-src 'self' https: data: blob:; media-src 'self' https: blob:; font-src 'self' https: data:"
+      "csp": "default-src 'self' https: data: blob:; script-src 'self' https: 'unsafe-inline' 'unsafe-eval'; style-src 'self' https: 'unsafe-inline'; connect-src 'self' https: wss: ipc: http://ipc.localhost http://127.0.0.1:47321 http://localhost:47321; img-src 'self' https: data: blob:; media-src 'self' https: blob:; font-src 'self' https: data:"
     }
   },
   "bundle": {
