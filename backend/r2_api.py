@@ -58,9 +58,33 @@ def current_user(authorization: str | None):
 
 
 def owned_key(user_id: str, key: str):
-    if not key or key.startswith("/") or ".." in key.split("/") or not key.startswith(f"{user_id}/"):
+    if not key or key.startswith("/") or ".." in key.split("/"):
         raise HTTPException(403, "You do not have access to this video.")
-    return key
+    if key.startswith(f"{user_id}/"):
+        return key
+
+    # Legacy video objects may have keys that predate the user-id folder convention.
+    # Permit those only when an owned metadata row explicitly references the exact key.
+    checks = (
+        ("match_analyses", "video_path"),
+        ("video_processing_jobs", "source_path"),
+        ("video_fight_clips", "storage_path"),
+    )
+    try:
+        for table, column in checks:
+            result = (
+                supabase.table(table)
+                .select("id")
+                .eq("user_id", user_id)
+                .eq(column, key)
+                .limit(1)
+                .execute()
+            )
+            if result.data:
+                return key
+    except Exception:
+        pass
+    raise HTTPException(403, "You do not have access to this video.")
 
 
 class CreateUpload(BaseModel):
