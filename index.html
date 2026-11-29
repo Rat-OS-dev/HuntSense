@@ -100,6 +100,24 @@
     let allJobs = [];
     let currentPage = 0;
 
+    async function shareSessionWithDesktop() {
+      try {
+        if (!window.__TAURI_INTERNALS__ && !window.__TAURI__) return;
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token || !session.user?.id) return;
+        const invoke = window.__TAURI_INTERNALS__?.invoke
+          || (await import("https://esm.sh/@tauri-apps/api@2/core")).invoke;
+        await invoke("set_supabase_session", {
+          payload: {
+            access_token: session.access_token,
+            user_id: session.user.id
+          }
+        });
+      } catch (error) {
+        console.debug("Desktop session bridge skipped:", error);
+      }
+    }
+
     async function init() {
       const { data: { user }, error } = await supabase.auth.getUser();
       if (error || !user) {
@@ -107,6 +125,10 @@
         return;
       }
       currentUser = user;
+      await shareSessionWithDesktop();
+      supabase.auth.onAuthStateChange((_event, session) => {
+        if (session) shareSessionWithDesktop();
+      });
       const adminLink = document.getElementById("admin-nav-link");
       const isAdmin = user.email?.trim().toLowerCase() === "ryan@ratys.com" && Boolean(user.email_confirmed_at);
 
@@ -315,7 +337,7 @@
             chunkSize: 6 * 1024 * 1024,
             headers: {
               authorization: "Bearer " + session.access_token,
-              apikey: "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8KhC"
+              apikey: "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C"
             },
             metadata: {
               bucketName: VIDEO_BUCKET,

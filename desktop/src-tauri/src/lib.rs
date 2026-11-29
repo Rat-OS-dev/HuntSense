@@ -1,39 +1,64 @@
 use std::{
     io::Write,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
+use serde::Deserialize;
 use sysinfo::{Pid, System};
-use tauri::Manager;
+use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use xcap::Window;
 
 const GAME_POLL: Duration = Duration::from_secs(2);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
+const SUPABASE_ANON_KEY: &str = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
+const VIDEO_BUCKET: &str = "huntsense-videos";
+
+#[derive(Default)]
+struct AuthState {
+    access_token: Mutex<Option<String>>,
+    user_id: Mutex<Option<String>>,
+}
+
+#[derive(Deserialize)]
+struct SessionPayload {
+    access_token: String,
+    user_id: String,
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .manage(AuthState::default())
         .setup(|app| {
             let app_handle = app.handle().clone();
 
-            // Detection and recording continue while the website is open.
             thread::spawn(move || loop {
                 if let Some(game_pid) = hunt_game_pid() {
-                    notify(&app_handle, "Hunt: Showdown detected", "Looking for the game window to start window-only recording.");
+                    notify(
+                        &app_handle,
+                        "Hunt: Showdown detected",
+                        "Looking for the game window so HuntSense can start recording.",
+                    );
 
                     #[cfg(target_os = "linux")]
                     if is_wayland() {
-                        notify(&app_handle, "Window-only recording unavailable", "Wayland window capture is not supported by this build. No screen recording has been started.");
+                        notify(
+                            &app_handle,
+                            "Wayland is not supported",
+                            "Window recording does not work on Wayland. Use an X11 session, or record on Windows.",
+                        );
                         while is_pid_running(game_pid) {
                             thread::sleep(GAME_POLL);
                         }
                         continue;
                     }
 
-                    // Wait briefly for the game's window to appear after its process starts.
                     let deadline = Instant::now() + Duration::from_secs(90);
                     let window = loop {
                         if !is_pid_running(game_pid) || Instant::now() >= deadline {
@@ -52,36 +77,152 @@ pub fn run() {
                             .unwrap_or_else(|_| std::env::temp_dir().join("HuntSense"));
                         let ffmpeg = bundled_ffmpeg_path(&app_handle);
                         match record_game_window(game_pid, window, &recording_dir, &ffmpeg) {
-                            Ok(path) => notify(
-                                &app_handle,
-                                "HuntSense recording saved",
-                                &format!("Saved locally: {}", path.display()),
-                            ),
+                            Ok(path) => {
+                                notify(
+                                    &app_handle,
+                                    "Recording finished",
+                                    "Uploading this session to your HuntSense videos…",
+                                );
+                                match upload_and_cleanup(&app_handle, &path) {
+                                    Ok(title) => notify(
+                                        &app_handle,
+                                        "Uploaded to HuntSense",
+                                        &format!(
+                                            "“{title}” is in My Videos. The local file was removed to save disk space."
+                                        ),
+                                    ),
+                                    Err(error) => notify(
+                                        &app_handle,
+                                        "Upload failed — local file kept",
+                                        &error,
+                                    ),
+                                }
+                            }
                             Err(error) => notify(
                                 &app_handle,
-                                "HuntSense recording could not start",
+                                "Recording could not start",
                                 &error,
                             ),
                         }
                     }
 
-                    // Avoid repeatedly starting a session while the same game process is open.
                     while is_pid_running(game_pid) {
                         thread::sleep(GAME_POLL);
                     }
-                    notify(&app_handle, "Hunt: Showdown closed", "The recording session has ended.");
+                    notify(
+                        &app_handle,
+                        "Hunt: Showdown closed",
+                        "Recording stopped because the game exited.",
+                    );
                 }
                 thread::sleep(GAME_POLL);
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![hunt_game_running])
+        .invoke_handler(tauri::generate_handler![hunt_game_running, set_supabase_session])
         .run(tauri::generate_context!())
         .expect("error while running HuntSense Desktop");
 }
 
+#[tauri::command]
+fn set_supabase_session(state: State<AuthState>, payload: SessionPayload) -> Result<(), String> {
+    if payload.access_token.is_empty() || payload.user_id.is_empty() {
+        return Err("Missing session token or user id.".into());
+    }
+    *state.access_token.lock().map_err(|e| e.to_string())? = Some(payload.access_token);
+    *state.user_id.lock().map_err(|e| e.to_string())? = Some(payload.user_id);
+    Ok(())
+}
 
-fn bundled_ffmpeg_path(app: &tauri::AppHandle) -> std::path::PathBuf {
+fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
+    let state = app.state::<AuthState>();
+    let token = state
+        .access_token
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| {
+            "Sign in to HuntSense inside this app first so recordings can upload automatically."
+                .to_string()
+        })?;
+    let user_id = state
+        .user_id
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| "Sign in to HuntSense inside this app first.".to_string())?;
+
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read the recording: {e}"))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("hunt-showdown.mp4");
+    let title = file_name
+        .trim_end_matches(".mp4")
+        .replace('-', " ");
+    let object_name = format!("{user_id}/recordings/{}.mp4", uuid::Uuid::new_v4());
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(60 * 30))
+        .build()
+        .map_err(|e| format!("Could not start the uploader: {e}"))?;
+
+    let upload_url = format!(
+        "{SUPABASE_URL}/storage/v1/object/{VIDEO_BUCKET}/{object_name}"
+    );
+    let response = client
+        .post(&upload_url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("apikey", SUPABASE_ANON_KEY)
+        .header("Content-Type", "video/mp4")
+        .header("x-upsert", "true")
+        .body(bytes)
+        .send()
+        .map_err(|e| format!("Upload request failed: {e}"))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().unwrap_or_default();
+        return Err(format!(
+            "HuntSense storage rejected the upload ({status}): {body}"
+        ));
+    }
+
+    let job_url = format!("{SUPABASE_URL}/rest/v1/video_processing_jobs");
+    let job_body = serde_json::json!({
+        "user_id": user_id,
+        "source_path": object_name,
+        "source_title": title,
+        "status": "queued"
+    });
+    let job_response = client
+        .post(&job_url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("apikey", SUPABASE_ANON_KEY)
+        .header("Content-Type", "application/json")
+        .header("Prefer", "return=minimal")
+        .json(&job_body)
+        .send()
+        .map_err(|e| format!("Uploaded, but queueing failed: {e}"))?;
+
+    if !job_response.status().is_success() {
+        let status = job_response.status();
+        let body = job_response.text().unwrap_or_default();
+        return Err(format!(
+            "Uploaded, but could not queue processing ({status}): {body}"
+        ));
+    }
+
+    if let Err(error) = std::fs::remove_file(path) {
+        return Err(format!(
+            "Uploaded to HuntSense, but the local file could not be deleted: {error}"
+        ));
+    }
+
+    Ok(title)
+}
+
+fn bundled_ffmpeg_path(app: &tauri::AppHandle) -> PathBuf {
     let executable = if cfg!(target_os = "windows") {
         "ffmpeg.exe"
     } else {
@@ -93,8 +234,7 @@ fn bundled_ffmpeg_path(app: &tauri::AppHandle) -> std::path::PathBuf {
             return bundled;
         }
     }
-    // Development fallback; release installers include the static binary.
-    std::path::PathBuf::from(executable)
+    PathBuf::from(executable)
 }
 
 fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
@@ -145,10 +285,12 @@ fn find_game_window(pid: Pid) -> Option<Window> {
 fn record_game_window(
     pid: Pid,
     window: Window,
-    recording_dir: &std::path::Path,
-    ffmpeg_path: &std::path::Path,
-) -> Result<std::path::PathBuf, String> {
-    let first_frame = window.capture_image().map_err(|e| format!("Could not capture the Hunt: Showdown window: {e}"))?;
+    recording_dir: &Path,
+    ffmpeg_path: &Path,
+) -> Result<PathBuf, String> {
+    let first_frame = window
+        .capture_image()
+        .map_err(|e| format!("Could not capture the Hunt: Showdown window: {e}"))?;
     let width = first_frame.width();
     let height = first_frame.height();
     if width == 0 || height == 0 {
@@ -164,26 +306,46 @@ fn record_game_window(
         .as_secs();
     let output = output_dir.join(format!("hunt-showdown-{timestamp}.mp4"));
 
-    // FFmpeg reads only frames captured from the matched game window.
     let mut encoder = Command::new(ffmpeg_path)
         .args([
-            "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "rawvideo", "-pixel_format", "rgba",
-            "-video_size", &format!("{width}x{height}"),
-            "-framerate", "30", "-i", "pipe:0",
-            "-an", "-c:v", "libx264", "-preset", "ultrafast",
-            "-pix_fmt", "yuv420p",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgba",
+            "-video_size",
+            &format!("{width}x{height}"),
+            "-framerate",
+            "30",
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
         ])
         .arg(&output)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("The bundled FFmpeg could not start ({e}). Reinstall HuntSense or check the application files."))?;
+        .map_err(|e| {
+            format!(
+                "The bundled FFmpeg could not start ({e}). Reinstall HuntSense or check the application files."
+            )
+        })?;
 
-    let result = stream_window_frames(pid, &window, &mut encoder, first_frame.as_raw(), width, height);
-    // stream_window_frames closes FFmpeg stdin so the MP4 can be finalized.
-    let status = encoder.wait().map_err(|e| format!("Could not finish recording: {e}"))?;
+    let result =
+        stream_window_frames(pid, &window, &mut encoder, first_frame.as_raw(), width, height);
+    let status = encoder
+        .wait()
+        .map_err(|e| format!("Could not finish recording: {e}"))?;
     result?;
     if !status.success() {
         return Err("FFmpeg stopped unexpectedly while encoding the recording.".into());
@@ -199,17 +361,22 @@ fn stream_window_frames(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let mut stdin = encoder.stdin.take().ok_or("Could not open FFmpeg input stream.")?;
-    stdin.write_all(first_pixels).map_err(|e| format!("Could not write video frame: {e}"))?;
+    let mut stdin = encoder
+        .stdin
+        .take()
+        .ok_or("Could not open FFmpeg input stream.")?;
+    stdin
+        .write_all(first_pixels)
+        .map_err(|e| format!("Could not write video frame: {e}"))?;
 
     while is_pid_running(pid) {
         let started = Instant::now();
         let frame = match window.capture_image() {
             Ok(frame) => frame,
-            Err(_) => break, // The game window closed; finalize the clip.
+            Err(_) => break,
         };
         if frame.width() != width || frame.height() != height {
-            break; // Avoid corrupting a fixed-size video if the game changes resolution.
+            break;
         }
         if stdin.write_all(frame.as_raw()).is_err() {
             break;

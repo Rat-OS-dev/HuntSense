@@ -18,6 +18,8 @@
     .download-subaction{display:block;margin-top:9px;color:#e7c58f;text-align:center;font-size:.8rem}
     .download-status{min-height:1.5em;color:var(--gold-bright);line-height:1.5}
     .detected-platform{color:#e7c58f;font-size:.82rem}
+    .wayland-warning{margin:18px 0 0;padding:14px 16px;border:1px solid rgba(220,90,75,.45);border-radius:12px;background:rgba(220,90,75,.12);color:#f0a29a;line-height:1.55;font-size:.9rem}
+    .wayland-warning strong{color:#ffc9c3}
     @media(max-width:560px){.download-options{grid-template-columns:1fr}}
   </style>
 </head>
@@ -26,7 +28,8 @@
     <p><a href="account.html">← Back to account</a></p>
     <p class="eyebrow">HUNTSENSE DESKTOP</p>
     <h1>Download the desktop app</h1>
-    <p class="downloads-intro">Choose the installer for your computer. Your browser will download the selected file directly from the HuntSense release.</p>
+    <p class="downloads-intro">Choose the installer for your computer. The app detects Hunt: Showdown, records the game window, uploads the clip to My Videos, then deletes the local file to save space.</p>
+    <p class="wayland-warning" role="alert"><strong>Linux Wayland warning:</strong> Automatic window recording is <strong>not supported on Wayland</strong>. Use Windows, or run Linux under an <strong>X11</strong> session if you need desktop recording.</p>
     <p id="detected-platform" class="detected-platform">Detecting your operating system…</p>
     <section class="download-options" aria-label="Operating system downloads">
       <article class="download-option">
@@ -34,7 +37,7 @@
         <a id="windows-download" class="download-action" href="#" aria-disabled="true">Checking availability…</a>
       </article>
       <article class="download-option">
-        <div><h2>Linux</h2><p>Choose an AppImage or Debian package (.deb).</p></div>
+        <div><h2>Linux</h2><p>AppImage or Debian package (.deb). Recording requires X11, not Wayland.</p></div>
         <a id="linux-appimage" class="download-action" href="#" aria-disabled="true">AppImage unavailable</a>
         <a id="linux-deb" class="download-subaction" href="#" aria-disabled="true">.deb unavailable</a>
       </article>
@@ -63,7 +66,7 @@
     detected.textContent = isWindows
       ? "Windows detected — the Windows installer is highlighted below."
       : isLinux
-        ? "Linux detected — Linux packages are highlighted below."
+        ? "Linux detected — packages are below. Remember: Wayland cannot record the game window."
         : "Choose the Windows or Linux download below.";
 
     function setDownload(id, asset, label) {
