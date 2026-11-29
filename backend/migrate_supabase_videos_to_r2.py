@@ -7,6 +7,7 @@ metadata remains valid.
 """
 import os
 import tempfile
+import mimetypes
 from pathlib import Path
 
 import boto3
@@ -61,8 +62,9 @@ def iter_objects(storage_bucket, prefix=""):
 
 def migrate_object(source_bucket, key):
     signed = supabase.storage.from_(source_bucket).create_signed_url(key, 3600)
-    data = signed.get("data") or {}
-    url = data.get("signedURL") or data.get("signedUrl")
+    data = signed if isinstance(signed, dict) else getattr(signed, "data", {})
+    data = data or {}
+    url = data.get("signedURL") or data.get("signedUrl") or getattr(signed, "signedURL", None) or getattr(signed, "signedUrl", None)
     if not url:
         raise RuntimeError(f"Could not create a temporary read URL for {source_bucket}/{key}")
 
@@ -84,7 +86,7 @@ def migrate_object(source_bucket, key):
             str(temp_path),
             R2_BUCKET,
             key,
-            ExtraArgs={"ContentType": "video/mp4" if key.lower().endswith((".mp4", ".mov", ".webm")) else "application/octet-stream"},
+            ExtraArgs={"ContentType": mimetypes.guess_type(key)[0] or "application/octet-stream"},
         )
         head = r2.head_object(Bucket=R2_BUCKET, Key=key)
         if int(head.get("ContentLength", -1)) != size:
@@ -97,24 +99,16 @@ def migrate_object(source_bucket, key):
 def main():
     for source_bucket in SOURCE_BUCKETS:
         print(f"Scanning legacy Supabase Storage bucket: {source_bucket}")
-        for key in iter_objects(source_bucket):
-            try:
-                # Skip objects already copied with the same size.
-                source = supabase.storage.from_(source_bucket).create_signed_url(key, 300)
-                url = (source.get("data") or {}).get("signedURL") or (source.get("data") or {}).get("signedUrl")
-                response = requests.head(url, timeout=30) if url else None
-                source_size = int(response.headers.get("Content-Length", -1)) if response and response.ok else -1
+        try:
+            for key in iter_objects(source_bucket):
                 try:
-                    target_size = int(r2.head_object(Bucket=R2_BUCKET, Key=key)["ContentLength"])
-                except Exception:
-                    target_size = -2
-                if source_size > 0 and source_size == target_size:
-                    print(f"SKIP already copied: {source_bucket}/{key}")
-                    continue
-                migrate_object(source_bucket, key)
-            except Exception as exc:
-                print(f"FAILED {source_bucket}/{key}: {exc}")
-                raise
+                    migrate_object(source_bucket, key)
+                except Exception as exc:
+                    print(f"FAILED {source_bucket}/{key}: {exc}")
+                    raise
+        except Exception as exc:
+            print(f"Could not finish source bucket {source_bucket}: {exc}")
+            raise
     print("Migration finished. Verify playback in HuntSense before deleting anything from Supabase Storage.")
 
 
