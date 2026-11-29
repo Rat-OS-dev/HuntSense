@@ -1,7 +1,6 @@
 use std::{
     fs::{self, File},
     io::{Read, Write, BufWriter},
-    net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -27,7 +26,6 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(50);
 const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
 const SUPABASE_ANON_KEY: &str = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
 const SESSION_FILE: &str = "supabase_session.json";
-const SESSION_BRIDGE_PORT: u16 = 47321;
 
 // Cloudflare R2
 const R2_ACCOUNT_ID: &str = "7827cb4cf3e5b4fef375d7176cbaf1f6";
@@ -67,8 +65,6 @@ pub fn run() {
                     }
                 }
             }
-
-            start_session_bridge(app.handle().clone());
 
             let app_handle = app.handle().clone();
             thread::spawn(move || loop {
@@ -184,100 +180,9 @@ fn apply_session(app: &tauri::AppHandle, payload: SessionPayload) -> Result<(), 
     Ok(())
 }
 
-fn has_session(app: &tauri::AppHandle) -> bool {
-    let state = app.state::<AuthState>();
-    let has_token = state.access_token.lock().map(|g| g.is_some()).unwrap_or(false);
-    let has_user = state.user_id.lock().map(|g| g.is_some()).unwrap_or(false);
-    has_token && has_user
-}
-
 #[tauri::command]
 fn set_supabase_session(app: tauri::AppHandle, payload: SessionPayload) -> Result<(), String> {
     apply_session(&app, payload)
-}
-
-fn start_session_bridge(app: tauri::AppHandle) {
-    thread::spawn(move || {
-        let bind = format!("127.0.0.1:{SESSION_BRIDGE_PORT}");
-        let Ok(listener) = TcpListener::bind(&bind) else {
-            return;
-        };
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 8192];
-            // Read until we have headers + body or timeout-ish
-            for _ in 0..20 {
-                match stream.read(&mut tmp) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        buf.extend_from_slice(&tmp[..n]);
-                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                            // Got headers; keep reading a bit more for body if needed
-                            if let Ok(extra) = stream.read(&mut tmp) {
-                                if extra > 0 {
-                                    buf.extend_from_slice(&tmp[..extra]);
-                                }
-                            }
-                            break;
-                        }
-                        if buf.len() > 131072 { break; }
-                    }
-                    Err(_) => break,
-                }
-            }
-            if buf.is_empty() { continue; }
-            let req = String::from_utf8_lossy(&buf);
-            let cors = concat!(
-                "Access-Control-Allow-Origin: *\r\n",
-                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
-                "Access-Control-Allow-Headers: content-type\r\n",
-            );
-            if req.starts_with("OPTIONS") {
-                let resp = format!("HTTP/1.1 204 No Content\r\n{cors}Content-Length: 0\r\n\r\n");
-                let _ = stream.write_all(resp.as_bytes());
-                continue;
-            }
-            if req.contains("GET /status") || req.contains("GET /health") {
-                let ok = has_session(&app);
-                let body = if ok { "ok" } else { "no" };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\n{cors}Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
-                    body.len(), body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                continue;
-            }
-            if !req.contains("POST /session") {
-                let resp = format!("HTTP/1.1 404 Not Found\r\n{cors}Content-Length: 0\r\n\r\n");
-                let _ = stream.write_all(resp.as_bytes());
-                continue;
-            }
-            let body = req
-                .split("\r\n\r\n")
-                .nth(1)
-                .unwrap_or("")
-                .trim_matches('\0')
-                .trim();
-            match serde_json::from_str::<SessionPayload>(body) {
-                Ok(payload) => {
-                    if apply_session(&app, payload).is_ok() {
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\n{cors}Content-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
-                        );
-                        let _ = stream.write_all(resp.as_bytes());
-                    } else {
-                        let resp = format!("HTTP/1.1 400 Bad Request\r\n{cors}Content-Length: 0\r\n\r\n");
-                        let _ = stream.write_all(resp.as_bytes());
-                    }
-                }
-                Err(_) => {
-                    let resp = format!("HTTP/1.1 400 Bad Request\r\n{cors}Content-Length: 0\r\n\r\n");
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-            }
-        }
-    });
 }
 
 fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
