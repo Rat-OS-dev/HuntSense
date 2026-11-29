@@ -16,23 +16,11 @@
     .video-page-button{padding:9px 15px;border:1px solid rgba(213,173,112,.28);border-radius:10px;background:rgba(213,173,112,.08);color:#ead8b8;font:inherit;cursor:pointer}
     .video-page-button:disabled{opacity:.35;cursor:not-allowed}
     .video-page-label{color:var(--muted);font-size:.82rem;font-variant-numeric:tabular-nums}
-    #desktop-session-gate{position:fixed;inset:0;background:rgba(10,10,12,.92);z-index:9999;display:flex;align-items:center;justify-content:center;color:#ead8b8;font-family:inherit;text-align:center;padding:24px}
-    #desktop-session-gate[hidden]{display:none!important}
-    #desktop-session-gate .gate-box{max-width:420px}
-    #desktop-session-gate h2{margin:0 0 12px;font-size:1.4rem}
-    #desktop-session-gate p{margin:0;color:#b8a98a;line-height:1.45}
     @media(max-width:900px){.video-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media(max-width:520px){.video-list{grid-template-columns:1fr}}
   </style>
 </head>
 <body class="app-page">
-  <div id="desktop-session-gate" hidden>
-    <div class="gate-box">
-      <h2>Connecting to HuntSense Desktop</h2>
-      <p id="gate-status">Securing your session so recordings can upload. This only takes a moment…</p>
-    </div>
-  </div>
-
   <div class="app-shell">
     <aside class="app-sidebar">
       <a class="sidebar-brand" href="index.html">HuntSense</a>
@@ -102,8 +90,6 @@
     const previousPageBtn = document.getElementById("previous-page");
     const nextPageBtn = document.getElementById("next-page");
     const pageLabel = document.getElementById("video-page-label");
-    const sessionGate = document.getElementById("desktop-session-gate");
-    const gateStatus = document.getElementById("gate-status");
 
     const PAGE_SIZE = 8;
     const VIDEO_BUCKET = "huntsense-videos";
@@ -147,29 +133,6 @@
       }
     }
 
-    async function ensureDesktopSession() {
-      if (!isDesktopApp) return true;
-      sessionGate.hidden = false;
-
-      // Try for ~8 seconds, then let the user through so they aren't stuck
-      for (let i = 0; i < 12; i++) {
-        const ok = await shareSessionWithDesktop();
-        if (ok) {
-          sessionGate.hidden = true;
-          return true;
-        }
-        if (gateStatus) gateStatus.textContent = "Securing your session… (" + (i + 1) + ")";
-        await new Promise(r => setTimeout(r, 650));
-      }
-
-      // Unblock the UI — keep retrying quietly in the background
-      sessionGate.hidden = true;
-      setInterval(async () => {
-        await shareSessionWithDesktop();
-      }, 2500);
-      return false;
-    }
-
     async function init() {
       const { data: { user }, error } = await supabase.auth.getUser();
       if (error || !user) {
@@ -178,8 +141,11 @@
       }
       currentUser = user;
 
-      // Try to share; don't block forever
-      await ensureDesktopSession();
+      // Background session share only — never blocks the UI
+      if (isDesktopApp) {
+        shareSessionWithDesktop();
+        setInterval(() => shareSessionWithDesktop(), 3000);
+      }
 
       supabase.auth.onAuthStateChange((_event, session) => {
         if (session && isDesktopApp) shareSessionWithDesktop();
