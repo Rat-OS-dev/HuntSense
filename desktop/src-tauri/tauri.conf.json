@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "HuntSense",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.huntsense.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -10,8 +10,10 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
+        "label": "main",
         "title": "HuntSense Desktop",
         "width": 1280,
         "height": 850,

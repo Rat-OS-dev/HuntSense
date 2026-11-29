@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-set-supabase-session"
+description = "Allows the frontend to pass the signed-in Supabase session to the desktop backend for auto-upload."
+commands.allow = ["set_supabase_session"]
+
+[[permission]]
+identifier = "allow-hunt-game-running"
+description = "Allows the frontend to check whether Hunt: Showdown is running."
+commands.allow = ["hunt_game_running"]

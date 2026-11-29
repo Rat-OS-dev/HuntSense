@@ -100,21 +100,30 @@
     let allJobs = [];
     let currentPage = 0;
 
+    function getDesktopInvoke() {
+      const tauri = window.__TAURI__ || window.__TAURI_INTERNALS__;
+      if (tauri?.core?.invoke) return tauri.core.invoke.bind(tauri.core);
+      if (tauri?.invoke) return tauri.invoke.bind(tauri);
+      if (window.__TAURI_INTERNALS__?.invoke) return window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
+      return null;
+    }
+
     async function shareSessionWithDesktop() {
       try {
-        if (!window.__TAURI_INTERNALS__ && !window.__TAURI__) return;
+        const invoke = getDesktopInvoke();
+        if (!invoke) return false;
         const { data: { session } } = await supabase.auth.getSession();
-        if (!session?.access_token || !session.user?.id) return;
-        const invoke = window.__TAURI_INTERNALS__?.invoke
-          || (await import("https://esm.sh/@tauri-apps/api@2/core")).invoke;
+        if (!session?.access_token || !session.user?.id) return false;
         await invoke("set_supabase_session", {
           payload: {
             access_token: session.access_token,
             user_id: session.user.id
           }
         });
+        return true;
       } catch (error) {
         console.debug("Desktop session bridge skipped:", error);
+        return false;
       }
     }
 
@@ -126,6 +135,13 @@
       }
       currentUser = user;
       await shareSessionWithDesktop();
+      // Keep trying briefly in case Tauri injects a little late.
+      let attempts = 0;
+      const bridgeTimer = setInterval(async () => {
+        attempts += 1;
+        const ok = await shareSessionWithDesktop();
+        if (ok || attempts >= 10) clearInterval(bridgeTimer);
+      }, 1500);
       supabase.auth.onAuthStateChange((_event, session) => {
         if (session) shareSessionWithDesktop();
       });

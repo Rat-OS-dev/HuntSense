@@ -1,4 +1,5 @@
 use std::{
+    fs,
     io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -6,7 +7,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, System};
 use tauri::{Manager, State};
 use tauri_plugin_notification::NotificationExt;
@@ -17,6 +18,7 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
 const SUPABASE_ANON_KEY: &str = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
 const VIDEO_BUCKET: &str = "huntsense-videos";
+const SESSION_FILE: &str = "supabase_session.json";
 
 #[derive(Default)]
 struct AuthState {
@@ -24,7 +26,7 @@ struct AuthState {
     user_id: Mutex<Option<String>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionPayload {
     access_token: String,
     user_id: String,
@@ -36,8 +38,22 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(AuthState::default())
         .setup(|app| {
-            let app_handle = app.handle().clone();
+            // Restore a previously saved session so uploads still work after relaunch.
+            if let Ok(path) = session_path(app.handle()) {
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(saved) = serde_json::from_str::<SessionPayload>(&raw) {
+                        let state = app.state::<AuthState>();
+                        if let Ok(mut token) = state.access_token.lock() {
+                            *token = Some(saved.access_token);
+                        }
+                        if let Ok(mut user_id) = state.user_id.lock() {
+                            *user_id = Some(saved.user_id);
+                        }
+                    }
+                }
+            }
 
+            let app_handle = app.handle().clone();
             thread::spawn(move || loop {
                 if let Some(game_pid) = hunt_game_pid() {
                     notify(
@@ -124,13 +140,32 @@ pub fn run() {
         .expect("error while running HuntSense Desktop");
 }
 
+fn session_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not resolve app data dir: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create app data dir: {e}"))?;
+    Ok(dir.join(SESSION_FILE))
+}
+
 #[tauri::command]
-fn set_supabase_session(state: State<AuthState>, payload: SessionPayload) -> Result<(), String> {
+fn set_supabase_session(
+    app: tauri::AppHandle,
+    state: State<AuthState>,
+    payload: SessionPayload,
+) -> Result<(), String> {
     if payload.access_token.is_empty() || payload.user_id.is_empty() {
         return Err("Missing session token or user id.".into());
     }
-    *state.access_token.lock().map_err(|e| e.to_string())? = Some(payload.access_token);
-    *state.user_id.lock().map_err(|e| e.to_string())? = Some(payload.user_id);
+
+    *state.access_token.lock().map_err(|e| e.to_string())? = Some(payload.access_token.clone());
+    *state.user_id.lock().map_err(|e| e.to_string())? = Some(payload.user_id.clone());
+
+    // Persist so later recordings can upload even if the page does not re-bridge.
+    let path = session_path(&app)?;
+    let raw = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    fs::write(path, raw).map_err(|e| format!("Could not save session: {e}"))?;
     Ok(())
 }
 
@@ -142,7 +177,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .map_err(|e| e.to_string())?
         .clone()
         .ok_or_else(|| {
-            "Sign in to HuntSense inside this app first so recordings can upload automatically."
+            "Not signed in to the desktop backend. Open HuntSense in this app, sign in, wait a few seconds, then try again. Your recording was kept locally."
                 .to_string()
         })?;
     let user_id = state
@@ -150,16 +185,17 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .lock()
         .map_err(|e| e.to_string())?
         .clone()
-        .ok_or_else(|| "Sign in to HuntSense inside this app first.".to_string())?;
+        .ok_or_else(|| {
+            "Not signed in to the desktop backend. Open HuntSense in this app, sign in, then try again."
+                .to_string()
+        })?;
 
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read the recording: {e}"))?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("hunt-showdown.mp4");
-    let title = file_name
-        .trim_end_matches(".mp4")
-        .replace('-', " ");
+    let title = file_name.trim_end_matches(".mp4").replace('-', " ");
     let object_name = format!("{user_id}/recordings/{}.mp4", uuid::Uuid::new_v4());
 
     let client = reqwest::blocking::Client::builder()
@@ -167,9 +203,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .build()
         .map_err(|e| format!("Could not start the uploader: {e}"))?;
 
-    let upload_url = format!(
-        "{SUPABASE_URL}/storage/v1/object/{VIDEO_BUCKET}/{object_name}"
-    );
+    let upload_url = format!("{SUPABASE_URL}/storage/v1/object/{VIDEO_BUCKET}/{object_name}");
     let response = client
         .post(&upload_url)
         .header("Authorization", format!("Bearer {token}"))
@@ -275,7 +309,10 @@ fn is_wayland() -> bool {
 fn find_game_window(pid: Pid) -> Option<Window> {
     let target_pid = pid.as_u32();
     Window::all().ok()?.into_iter().find(|window| {
-        window.pid().map(|window_pid| window_pid == target_pid).unwrap_or(false)
+        window
+            .pid()
+            .map(|window_pid| window_pid == target_pid)
+            .unwrap_or(false)
             && !window.is_minimized().unwrap_or(true)
             && window.width().map(|width| width > 0).unwrap_or(false)
             && window.height().map(|height| height > 0).unwrap_or(false)
