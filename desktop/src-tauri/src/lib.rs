@@ -184,6 +184,13 @@ fn apply_session(app: &tauri::AppHandle, payload: SessionPayload) -> Result<(), 
     Ok(())
 }
 
+fn has_session(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<AuthState>();
+    let has_token = state.access_token.lock().map(|g| g.is_some()).unwrap_or(false);
+    let has_user = state.user_id.lock().map(|g| g.is_some()).unwrap_or(false);
+    has_token && has_user
+}
+
 #[tauri::command]
 fn set_supabase_session(app: tauri::AppHandle, payload: SessionPayload) -> Result<(), String> {
     apply_session(&app, payload)
@@ -198,16 +205,23 @@ fn start_session_bridge(app: tauri::AppHandle) {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
             let mut buf = Vec::new();
-            let mut tmp = [0u8; 4096];
-            loop {
+            let mut tmp = [0u8; 8192];
+            // Read until we have headers + body or timeout-ish
+            for _ in 0..20 {
                 match stream.read(&mut tmp) {
                     Ok(0) => break,
                     Ok(n) => {
                         buf.extend_from_slice(&tmp[..n]);
-                        if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() > 200 {
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            // Got headers; keep reading a bit more for body if needed
+                            if let Ok(extra) = stream.read(&mut tmp) {
+                                if extra > 0 {
+                                    buf.extend_from_slice(&tmp[..extra]);
+                                }
+                            }
                             break;
                         }
-                        if buf.len() > 65536 { break; }
+                        if buf.len() > 131072 { break; }
                     }
                     Err(_) => break,
                 }
@@ -216,16 +230,26 @@ fn start_session_bridge(app: tauri::AppHandle) {
             let req = String::from_utf8_lossy(&buf);
             let cors = concat!(
                 "Access-Control-Allow-Origin: *\r\n",
-                "Access-Control-Allow-Methods: POST, OPTIONS\r\n",
+                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
                 "Access-Control-Allow-Headers: content-type\r\n",
             );
             if req.starts_with("OPTIONS") {
-                let resp = format!("HTTP/1.1 204 No Content\r\n{cors}\r\n");
+                let resp = format!("HTTP/1.1 204 No Content\r\n{cors}Content-Length: 0\r\n\r\n");
+                let _ = stream.write_all(resp.as_bytes());
+                continue;
+            }
+            if req.contains("GET /status") || req.contains("GET /health") {
+                let ok = has_session(&app);
+                let body = if ok { "ok" } else { "no" };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\n{cors}Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(), body
+                );
                 let _ = stream.write_all(resp.as_bytes());
                 continue;
             }
             if !req.contains("POST /session") {
-                let resp = format!("HTTP/1.1 404 Not Found\r\n{cors}\r\n");
+                let resp = format!("HTTP/1.1 404 Not Found\r\n{cors}Content-Length: 0\r\n\r\n");
                 let _ = stream.write_all(resp.as_bytes());
                 continue;
             }
@@ -243,12 +267,12 @@ fn start_session_bridge(app: tauri::AppHandle) {
                         );
                         let _ = stream.write_all(resp.as_bytes());
                     } else {
-                        let resp = format!("HTTP/1.1 400 Bad Request\r\n{cors}\r\n");
+                        let resp = format!("HTTP/1.1 400 Bad Request\r\n{cors}Content-Length: 0\r\n\r\n");
                         let _ = stream.write_all(resp.as_bytes());
                     }
                 }
                 Err(_) => {
-                    let resp = format!("HTTP/1.1 400 Bad Request\r\n{cors}\r\n");
+                    let resp = format!("HTTP/1.1 400 Bad Request\r\n{cors}Content-Length: 0\r\n\r\n");
                     let _ = stream.write_all(resp.as_bytes());
                 }
             }
@@ -295,7 +319,6 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let bucket = Bucket::new(R2_BUCKET, region, credentials)
         .map_err(|e| format!("Could not open R2 bucket: {e}"))?;
 
-    // With the sync feature, put_object is the blocking method
     let response = bucket
         .put_object(&object_name, &bytes)
         .map_err(|e| format!("R2 upload failed: {e}"))?;
@@ -790,7 +813,6 @@ fn stream_window_frames(
         .map_err(|e| format!("Could not write video frame: {e}"))?;
     let mut frames: u64 = 1;
 
-    // Stop only when the Hunt process exits — switching windows / focus must NOT end recording.
     while is_pid_running(pid) {
         let loop_started = Instant::now();
         let frame = match window.capture_image() {
