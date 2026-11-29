@@ -112,7 +112,15 @@ def text_at(frame):
     return re.sub(r"[^A-Z0-9 ]"," ",pytesseract.image_to_string(gray).upper())
 
 def find_rounds(path):
-    """Seek to one frame every two seconds rather than decoding every frame in a 10h file."""
+    """Find match segments inside one continuous recording.
+
+    A match starts when the "RISE UP / DAMNED SOULS" screen is seen.
+    A match ends when a lobby / return-to-menu screen appears
+    (or at the next match start / end of recording if no end screen is found).
+
+    Only these match segments are returned. Everything else (lobby, menu,
+    loading, time between matches) is discarded and never uploaded.
+    """
     cap=cv2.VideoCapture(path)
     duration=probe(path)
     starts=[]
@@ -127,13 +135,16 @@ def find_rounds(path):
             sec += 2
             continue
         compact=" ".join(text_at(frame).split())
+        # Match start: Rise Up / Damned Souls screen
         if "RISE UP" in compact and ("DAMNED" in compact or "SOULS" in compact):
             if sec-last_start>180:
                 starts.append(sec)
                 last_start=sec
+        # Match end: loading back to lobby / main menu screens
         lobby_terms=sum(term in compact for term in (
             "RETURN TO LOBBY","BACK TO LOBBY","MATCH SUMMARY",
-            "MISSION SUMMARY","PLAY AGAIN","RETURN TO MENU"
+            "MISSION SUMMARY","PLAY AGAIN","RETURN TO MENU",
+            "RETURN TO MAIN","MAIN MENU","LOBBY","CONTINUE"
         ))
         if lobby_terms>=1 and starts and sec>starts[-1]+120 and sec-last_end>90:
             ends.append(sec)
@@ -145,7 +156,9 @@ def find_rounds(path):
         next_start=starts[i+1] if i+1<len(starts) else duration
         possible=[e for e in ends if start+120<e<next_start]
         end=possible[0] if possible else next_start
+        # Keep a small buffer around the detected screens
         rounds.append((max(0,start-4),min(duration,end+2)))
+    # Only keep segments that are long enough to be real matches
     return duration,[(a,b) for a,b in rounds if b-a>=120]
 
 def compress_source(source,target):
@@ -253,20 +266,23 @@ def process_job(job):
                 "status":"pending","timestamps":[]
             }).execute().data[0]
             created.append(row["id"])
-        # Newly created pending rows are picked up by the existing analysis scanner.
-        # Every match object has been size-verified and its database row inserted.
-        # Only now is it safe to remove the original long recording.
-        cleanup_note = "Original recording deleted after all split matches were verified."
+        # Only the match segments (Rise Up → lobby) are uploaded.
+        # Lobby, menu, and time between matches are discarded and never stored.
+        cleanup_note = "Non-match portions discarded. Original source cleaned up after split."
         try:
             delete_source_after_verification(src)
-            log.info("Job %s: verified all %s match uploads and deleted original %s",jid,len(created),src)
+            log.info("Job %s: split into %s match video(s) and discarded non-match time",jid,len(created))
         except Exception as cleanup_exc:
             cleanup_note = (
-                "Match videos were saved, but original-file cleanup could not be confirmed. "
-                f"Check the original object in Supabase: {str(cleanup_exc)[:500]}"
+                "Match videos were saved (non-match time discarded), but original-file cleanup could not be confirmed. "
+                f"Check the original object: {str(cleanup_exc)[:500]}"
             )
             log.exception("Job %s: original cleanup failed; keeping source",jid)
-        message=f"{len(created)} match video(s) were split and saved. Match analysis is queued separately. {cleanup_note}"
+        message=(
+            f"{len(created)} match video(s) extracted from the recording. "
+            f"Each starts at the Rise Up screen and ends at the lobby/menu screen. "
+            f"Lobby and menu time was discarded. {cleanup_note}"
+        )
         supabase.table("video_processing_jobs").update({
             "status":"completed","error_message":message
         }).eq("id",jid).execute()
