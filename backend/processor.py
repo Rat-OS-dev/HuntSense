@@ -20,7 +20,6 @@ GEMINI_API_KEY=os.getenv("GEMINI_API_KEY")
 ai_client=genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # Cloudflare R2
-R2_PUBLIC_BASE = os.getenv("R2_PUBLIC_URL", "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev").rstrip("/")
 R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"]
 R2_ACCESS_KEY_ID = os.environ["R2_ACCESS_KEY_ID"]
 R2_SECRET_ACCESS_KEY = os.environ["R2_SECRET_ACCESS_KEY"]
@@ -44,23 +43,15 @@ def run(cmd):
         raise RuntimeError(result.stderr[-2500:])
     return result.stdout
 
-def download_source(path,target):
-    """Download the original recording from Cloudflare R2."""
-    url = f"{R2_PUBLIC_BASE}/{path.lstrip('/')}"
-    log.info("Downloading source from R2: %s", url)
+def download_source(path, target):
+    """Download the original recording directly from the private R2 bucket."""
     try:
-        with requests.get(url, stream=True, timeout=(30, 600)) as response:
-            if response.status_code != 200:
-                raise RuntimeError(f"R2 returned {response.status_code} for {url}. Make sure the bucket has public access enabled and the object exists.")
-            with open(target, "wb") as out:
-                for chunk in response.iter_content(8 * 1024 * 1024):
-                    if chunk:
-                        out.write(chunk)
-    except Exception as e:
-        raise RuntimeError(f"Failed to download from R2 ({url}): {e}") from e
+        r2.download_file(R2_BUCKET, path, target)
+    except Exception as exc:
+        raise RuntimeError(f"Failed to download source recording from R2 ({path}): {exc}") from exc
     size = os.path.getsize(target)
     if not size:
-        raise RuntimeError(f"Downloaded file is empty: {url}")
+        raise RuntimeError(f"Downloaded source recording is empty: {path}")
     log.info("Downloaded %s bytes from R2", size)
 
 def r2_upload(local_path, object_path, content_type="video/mp4"):
