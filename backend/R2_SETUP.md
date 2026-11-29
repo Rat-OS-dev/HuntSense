@@ -20,6 +20,8 @@ Set these secret environment variables on BOTH Render services:
 
 The worker also needs `GEMINI_API_KEY` if AI clip notes are enabled. Keep the existing `SUPABASE_URL`. Do not add any R2 credentials to the desktop app or website.
 
+The scheduled GitHub Actions processor also needs repository Actions secrets named `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`, in addition to `SUPABASE_SERVICE_ROLE_KEY`.
+
 The desktop and website currently call `https://huntsense-r2-api.onrender.com`. Confirm that Render assigns this exact service hostname; if it differs, update `R2_API_URL` in `desktop/src-tauri/src/lib.rs` and `R2_API` in `index.html` and `match.html`.
 
 ## 3. Apply bucket CORS
