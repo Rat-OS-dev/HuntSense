@@ -19,8 +19,12 @@ supabase=create_client(URL, KEY) if KEY else None
 GEMINI_API_KEY=os.getenv("GEMINI_API_KEY")
 ai_client=genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# Cloudflare R2 public endpoint (source recordings are uploaded here by the desktop app)
+# Cloudflare R2
 R2_PUBLIC_BASE = os.getenv("R2_PUBLIC_URL", "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev").rstrip("/")
+R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "7827cb4cf3e5b4fef375d7176cbaf1f6")
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "546356265de52a9291c2fa432906cf2f")
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "98009b4c33341aa1ceeee11113c8c5cd86268c44c12a7e27fc0b7f2eafa0560c")
+R2_BUCKET = os.getenv("R2_BUCKET", "huntsense-videos")
 
 def run(cmd):
     result=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
@@ -92,13 +96,28 @@ def verify_storage_object(object_path, local_path):
     return False
 
 def delete_source_after_verification(source_path):
-    """Delete the original only after every derived match has been verified."""
-    # Originals now live in R2; deletion of the R2 object is optional and done by the desktop app
-    # after a successful upload. Here we only clean up if the object was also in Supabase.
+    """Delete the original full recording from R2 after matches are extracted."""
+    try:
+        import boto3
+        from botocore.config import Config
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
+            aws_access_key_id=R2_ACCESS_KEY_ID,
+            aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+            config=Config(signature_version="s3v4"),
+            region_name="auto",
+        )
+        s3.delete_object(Bucket=R2_BUCKET, Key=source_path)
+        log.info("Deleted original full recording from R2: %s", source_path)
+    except Exception as e:
+        log.exception("Could not delete original from R2 (%s): %s", source_path, e)
+        raise
+    # Also try Supabase Storage in case it was uploaded there
     try:
         supabase.storage.from_(BUCKET).remove([source_path])
     except Exception:
-        log.info("Source %s was not in Supabase Storage (expected for R2 uploads)", source_path)
+        pass
 
 def probe(path):
     raw=run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",path])
@@ -294,10 +313,10 @@ def process_job(job):
             created.append(row["id"])
         # Only the match segments (Rise Up → lobby) are uploaded.
         # Lobby, menu, and time between matches are discarded and never stored.
-        cleanup_note = "Non-match portions discarded. Original source cleaned up after split."
+        cleanup_note = "Non-match portions discarded. Original full recording deleted from R2."
         try:
             delete_source_after_verification(src)
-            log.info("Job %s: split into %s match video(s) and discarded non-match time",jid,len(created))
+            log.info("Job %s: split into %s match video(s) and deleted original",jid,len(created))
         except Exception as cleanup_exc:
             cleanup_note = (
                 "Match videos were saved (non-match time discarded), but original-file cleanup could not be confirmed. "
@@ -325,7 +344,6 @@ def process_job(job):
                 "status":"failed","error_message":str(exc)[:1500]
             }).eq("id",jid).execute()
     finally:
-        # Remove the entire per-job workspace, including nested temp folders/files.
         try:
             shutil.rmtree(work)
         except FileNotFoundError:
