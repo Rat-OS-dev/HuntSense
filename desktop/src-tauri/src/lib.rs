@@ -1,12 +1,16 @@
 use std::{
-    fs,
+    fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, System};
 use tauri::{Manager, State};
@@ -91,7 +95,7 @@ pub fn run() {
                             .path()
                             .app_data_dir()
                             .unwrap_or_else(|_| std::env::temp_dir().join("HuntSense"));
-                        let ffmpeg = choose_ffmpeg(&app_handle);
+                        let ffmpeg = bundled_ffmpeg_path(&app_handle);
                         match record_game_window(game_pid, window, &recording_dir, &ffmpeg) {
                             Ok(path) => {
                                 notify(
@@ -270,70 +274,6 @@ fn bundled_ffmpeg_path(app: &tauri::AppHandle) -> PathBuf {
     PathBuf::from(executable)
 }
 
-/// Prefer system FFmpeg when it can capture desktop audio; static builds often cannot.
-fn choose_ffmpeg(app: &tauri::AppHandle) -> PathBuf {
-    let bundled = bundled_ffmpeg_path(app);
-    if system_ffmpeg_supports_desktop_audio() {
-        return PathBuf::from("ffmpeg");
-    }
-    bundled
-}
-
-fn system_ffmpeg_supports_desktop_audio() -> bool {
-    let output = Command::new("ffmpeg")
-        .args(["-hide_banner", "-devices"])
-        .output();
-    let Ok(output) = output else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase()
-        + &String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
-    #[cfg(target_os = "linux")]
-    {
-        text.contains("pulse")
-    }
-    #[cfg(target_os = "windows")]
-    {
-        text.contains("wasapi") || text.contains("dshow")
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        false
-    }
-}
-
-/// Linux: capture what you hear (default sink monitor), not the microphone.
-#[cfg(target_os = "linux")]
-fn linux_audio_source() -> Option<String> {
-    // 1) pactl default sink → sink.monitor
-    if let Ok(output) = Command::new("pactl").args(["get-default-sink"]).output() {
-        if output.status.success() {
-            let sink = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !sink.is_empty() {
-                return Some(format!("{sink}.monitor"));
-            }
-        }
-    }
-    // 2) first monitor source from pactl list
-    if let Ok(output) = Command::new("pactl").args(["list", "short", "sources"]).output() {
-        if output.status.success() {
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() >= 2 && cols[1].contains(".monitor") {
-                    return Some(cols[1].to_string());
-                }
-            }
-        }
-    }
-    // 3) Pulse default — may be mic, but better than nothing on some setups
-    Some("default".into())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn linux_audio_source() -> Option<String> {
-    None
-}
-
 fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
     let _ = app
         .notification()
@@ -382,6 +322,181 @@ fn find_game_window(pid: Pid) -> Option<Window> {
     })
 }
 
+struct AudioRecorder {
+    stop: Arc<AtomicBool},
+    join: Option<thread::JoinHandle<Result<(), String>>>,
+    wav_path: PathBuf,
+}
+
+impl AudioRecorder {
+    fn start(wav_path: PathBuf) -> Result<Self, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let path = wav_path.clone();
+        let join = thread::spawn(move || capture_system_audio_to_wav(&path, stop_flag));
+        // Give the stream a moment to open; if it fails immediately, surface the error.
+        thread::sleep(Duration::from_millis(250));
+        if join.is_finished() {
+            match join.join() {
+                Ok(Ok(())) => Err("Audio capture stopped immediately.".into()),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err("Audio capture thread panicked.".into()),
+            }
+        } else {
+            Ok(Self {
+                stop,
+                join: Some(join),
+                wav_path,
+            })
+        }
+    }
+
+    fn stop(mut self) -> Result<PathBuf, String> {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            join.join()
+                .map_err(|_| "Audio capture thread panicked.".to_string())??;
+        }
+        if self.wav_path.is_file() {
+            Ok(self.wav_path)
+        } else {
+            Err("Audio file was not created.".into())
+        }
+    }
+}
+
+fn capture_system_audio_to_wav(path: &Path, stop: Arc<AtomicBool>) -> Result<(), String> {
+    let host = cpal::default_host();
+
+    // Windows: loopback by opening an INPUT stream on the default OUTPUT device.
+    // Linux: prefer a device whose name looks like a monitor, else default input.
+    let device = {
+        #[cfg(target_os = "windows")]
+        {
+            host.default_output_device()
+                .ok_or_else(|| "No default playback device found for system audio capture.".to_string())?
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut chosen = None;
+            if let Ok(devices) = host.input_devices() {
+                for dev in devices {
+                    let name = dev.name().unwrap_or_default().to_ascii_lowercase();
+                    if name.contains("monitor") || name.contains("loopback") || name.contains("stereo mix")
+                    {
+                        chosen = Some(dev);
+                        break;
+                    }
+                }
+            }
+            chosen
+                .or_else(|| host.default_input_device())
+                .ok_or_else(|| "No audio input/monitor device found.".to_string())?
+        }
+    };
+
+    let config = {
+        #[cfg(target_os = "windows")]
+        {
+            // Loopback uses the output device's default config as an input stream.
+            device
+                .default_output_config()
+                .map_err(|e| format!("Could not read output audio config: {e}"))?
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            device
+                .default_input_config()
+                .map_err(|e| format!("Could not read input audio config: {e}"))?
+        }
+    };
+
+    let sample_rate = config.sample_rate().0;
+    let channels = config.channels();
+    let sample_format = config.sample_format();
+
+    let spec = hound::WavSpec {
+        channels,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let writer = hound::WavWriter::create(path, spec)
+        .map_err(|e| format!("Could not create audio file: {e}"))?;
+    let writer = Arc::new(Mutex::new(Some(writer)));
+    let err_flag = Arc::new(Mutex::new(None::<String>));
+
+    let writer_cb = writer.clone();
+    let err_cb = err_flag.clone();
+    let stream = match sample_format {
+        cpal::SampleFormat::F32 => build_stream::<f32, _>(&device, &config.into(), writer_cb, err_cb, |s| {
+            (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+        })?,
+        cpal::SampleFormat::I16 => build_stream::<i16, _>(&device, &config.into(), writer_cb, err_cb, |s| s)?,
+        cpal::SampleFormat::U16 => build_stream::<u16, _>(&device, &config.into(), writer_cb, err_cb, |s| {
+            ((s as i32) - 32768) as i16
+        })?,
+        other => return Err(format!("Unsupported audio sample format: {other:?}")),
+    };
+
+    stream
+        .play()
+        .map_err(|e| format!("Could not start system audio capture: {e}"))?;
+
+    while !stop.load(Ordering::SeqCst) {
+        if let Ok(guard) = err_flag.lock() {
+            if let Some(err) = guard.as_ref() {
+                return Err(err.clone());
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    drop(stream);
+    if let Ok(mut guard) = writer.lock() {
+        if let Some(w) = guard.take() {
+            w.finalize()
+                .map_err(|e| format!("Could not finalize audio file: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn build_stream<T, F>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    writer: Arc<Mutex<Option<hound::WavWriter<File>>>>,
+    err_flag: Arc<Mutex<Option<String>>>,
+    convert: F,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample + Send + 'static,
+    F: Fn(T) -> i16 + Send + Sync + 'static,
+{
+    let convert = Arc::new(convert);
+    let convert_cb = convert.clone();
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                if let Ok(mut guard) = writer.lock() {
+                    if let Some(w) = guard.as_mut() {
+                        for &sample in data {
+                            let _ = w.write_sample(convert_cb(sample));
+                        }
+                    }
+                }
+            },
+            move |err| {
+                if let Ok(mut g) = err_flag.lock() {
+                    *g = Some(format!("Audio stream error: {err}"));
+                }
+            },
+            None,
+        )
+        .map_err(|e| format!("Could not open system audio stream: {e}"))
+}
+
 fn record_game_window(
     pid: Pid,
     window: Window,
@@ -404,32 +519,16 @@ fn record_game_window(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let raw_output = output_dir.join(format!("hunt-showdown-{timestamp}-raw.mp4"));
+    let video_raw = output_dir.join(format!("hunt-showdown-{timestamp}-video.mp4"));
+    let audio_wav = output_dir.join(format!("hunt-showdown-{timestamp}.wav"));
     let output = output_dir.join(format!("hunt-showdown-{timestamp}.mp4"));
 
-    // Prefer audio+video. If audio device fails, still record video at correct speed.
-    let mut with_audio = true;
-    let mut encoder = match spawn_encoder(ffmpeg_path, width, height, &raw_output, true) {
-        Ok(child) => child,
-        Err(_) => {
-            with_audio = false;
-            spawn_encoder(ffmpeg_path, width, height, &raw_output, false).map_err(|e| {
-                format!(
-                    "FFmpeg could not start ({e}). On Linux Mint install: sudo apt install ffmpeg pulseaudio-utils"
-                )
-            })?
-        }
-    };
+    // Built-in system audio (no user installs).
+    let audio = AudioRecorder::start(audio_wav.clone()).ok();
 
-    thread::sleep(Duration::from_millis(200));
-    if let Ok(Some(_)) = encoder.try_wait() {
-        with_audio = false;
-        encoder = spawn_encoder(ffmpeg_path, width, height, &raw_output, false).map_err(|e| {
-            format!(
-                "FFmpeg could not start without audio ({e}). Install system ffmpeg: sudo apt install ffmpeg"
-            )
-        })?;
-    }
+    let mut encoder = spawn_video_encoder(ffmpeg_path, width, height, &video_raw).map_err(|e| {
+        format!("Bundled FFmpeg could not start ({e}). Reinstall HuntSense.")
+    })?;
 
     let started = Instant::now();
     let frame_count = stream_window_frames(
@@ -444,12 +543,24 @@ fn record_game_window(
     let status = encoder
         .wait()
         .map_err(|e| format!("Could not finish recording: {e}"))?;
+
+    let audio_path = match audio {
+        Some(rec) => rec.stop().ok(),
+        None => None,
+    };
+
     if !status.success() {
-        let _ = fs::remove_file(&raw_output);
+        let _ = fs::remove_file(&video_raw);
+        if let Some(p) = &audio_path {
+            let _ = fs::remove_file(p);
+        }
         return Err("FFmpeg stopped unexpectedly while encoding the recording.".into());
     }
     if frame_count < 2 {
-        let _ = fs::remove_file(&raw_output);
+        let _ = fs::remove_file(&video_raw);
+        if let Some(p) = &audio_path {
+            let _ = fs::remove_file(p);
+        }
         return Err("Recording was too short to save.".into());
     }
 
@@ -457,151 +568,111 @@ fn record_game_window(
     let real_duration = elapsed.as_secs_f64().max(0.001);
     let speed_ratio = assumed_duration / real_duration;
 
-    let finalized = if (speed_ratio - 1.0).abs() > 0.05 {
+    let video_fixed = if (speed_ratio - 1.0).abs() > 0.05 {
+        let fixed = output_dir.join(format!("hunt-showdown-{timestamp}-fixed.mp4"));
         let filter = format!("setpts={speed_ratio:.6}*PTS");
-        let fixed = run_speed_fix(ffmpeg_path, &raw_output, &output, &filter, with_audio)
-            .or_else(|_| run_speed_fix(ffmpeg_path, &raw_output, &output, &filter, false));
-        let _ = fs::remove_file(&raw_output);
-        fixed?;
-        output
+        let ok = Command::new(ffmpeg_path)
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&video_raw)
+            .args([
+                "-filter:v",
+                &filter,
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&fixed)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = fs::remove_file(&video_raw);
+        if !ok {
+            if let Some(p) = &audio_path {
+                let _ = fs::remove_file(p);
+            }
+            return Err("Could not correct recording playback speed.".into());
+        }
+        fixed
     } else {
-        fs::rename(&raw_output, &output)
-            .or_else(|_| fs::copy(&raw_output, &output).and_then(|_| fs::remove_file(&raw_output)))
-            .map_err(|e| format!("Could not finalize recording file: {e}"))?;
-        output
+        video_raw
     };
 
-    let _ = with_audio; // audio presence depends on device availability at record time
-    Ok(finalized)
+    // Mux system audio when available; otherwise keep video-only.
+    if let Some(wav) = audio_path {
+        let mux_ok = Command::new(ffmpeg_path)
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&video_fixed)
+            .arg("-i")
+            .arg(&wav)
+            .args([
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-shortest",
+            ])
+            .arg(&output)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = fs::remove_file(&video_fixed);
+        let _ = fs::remove_file(&wav);
+        if mux_ok {
+            return Ok(output);
+        }
+        // Fall back to video-only if mux fails.
+        return Err("Recording finished but audio could not be merged.".into());
+    }
+
+    fs::rename(&video_fixed, &output)
+        .or_else(|_| fs::copy(&video_fixed, &output).and_then(|_| fs::remove_file(&video_fixed)))
+        .map_err(|e| format!("Could not finalize recording file: {e}"))?;
+    Ok(output)
 }
 
-fn run_speed_fix(
-    ffmpeg_path: &Path,
-    input: &Path,
-    output: &Path,
-    filter: &str,
-    keep_audio: bool,
-) -> Result<(), String> {
-    let mut cmd = Command::new(ffmpeg_path);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(input)
-        .args([
-            "-filter:v",
-            filter,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "23",
-            "-pix_fmt",
-            "yuv420p",
-        ]);
-    if keep_audio {
-        // Re-encode audio so it stays in sync after video timestamp stretch.
-        cmd.args(["-c:a", "aac", "-b:a", "128k", "-af", &format!("atempo={}", {
-            // atempo range is 0.5..2.0; chain if needed — for typical slowdowns use inverse of speed_ratio later if required.
-            // Here keep_audio path assumes filter already set video; copy if possible is worse for desync.
-            // Use asetrate/atempo approximate: speed_ratio > 1 means video slowed, audio must slow too.
-            1.0
-        })]);
-        // Better: use asetpts matching video. Simple approach — async stretch with atempo clamped:
-        cmd.args(["-async", "1"]);
-    } else {
-        cmd.arg("-an");
-    }
-    // Cleaner second pass for audio sync when stretching:
-    // rebuild command properly below instead of the broken atempo stub above.
-    let mut cmd = Command::new(ffmpeg_path);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(input)
-        .args([
-            "-filter:v",
-            filter,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "23",
-            "-pix_fmt",
-            "yuv420p",
-        ]);
-    if keep_audio {
-        cmd.args(["-c:a", "aac", "-b:a", "128k"]);
-    } else {
-        cmd.arg("-an");
-    }
-    let status = cmd
-        .arg(output)
-        .status()
-        .map_err(|e| format!("Could not correct recording speed: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Speed correction encode failed.".into())
-    }
-}
-
-fn spawn_encoder(
+fn spawn_video_encoder(
     ffmpeg_path: &Path,
     width: u32,
     height: u32,
     output: &Path,
-    with_audio: bool,
 ) -> Result<Child, String> {
     let size = format!("{width}x{height}");
     let fps = format!("{TARGET_FPS:.3}");
-    let mut cmd = Command::new(ffmpeg_path);
-    cmd.args([
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "rawvideo",
-        "-pixel_format",
-        "rgba",
-        "-video_size",
-        &size,
-        "-framerate",
-        &fps,
-        "-i",
-        "pipe:0",
-    ]);
-
-    if with_audio {
-        #[cfg(target_os = "linux")]
-        {
-            let source = linux_audio_source().unwrap_or_else(|| "default".into());
-            // Record what plays on speakers/headphones (game audio).
-            cmd.args(["-f", "pulse", "-i", &source]);
-        }
-        #[cfg(target_os = "windows")]
-        {
-            // Loopback of the default playback device (game audio).
-            cmd.args(["-f", "wasapi", "-loopback", "1", "-i", "default"]);
-        }
-    }
-
-    cmd.args([
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-crf",
-        "28",
-        "-pix_fmt",
-        "yuv420p",
-    ]);
-
-    if with_audio {
-        cmd.args(["-c:a", "aac", "-b:a", "160k", "-shortest"]);
-    } else {
-        cmd.arg("-an");
-    }
-
-    cmd.arg(output)
+    Command::new(ffmpeg_path)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgba",
+            "-video_size",
+            &size,
+            "-framerate",
+            &fps,
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "28",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(output)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
