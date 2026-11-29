@@ -126,15 +126,8 @@
           access_token: session.access_token,
           user_id: session.user.id
         });
-        try {
-          const res = await fetch("http://127.0.0.1:47321/session", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body,
-            mode: "cors"
-          });
-          if (res.ok) return true;
-        } catch (_) {}
+
+        // Prefer Tauri invoke (most reliable inside the desktop app)
         const tauri = window.__TAURI__ || window.__TAURI_INTERNALS__;
         const invoke = tauri?.core?.invoke || tauri?.invoke || window.__TAURI_INTERNALS__?.invoke;
         if (invoke) {
@@ -148,6 +141,18 @@
             return true;
           } catch (_) {}
         }
+
+        // Fallback local HTTP bridge
+        try {
+          const res = await fetch("http://127.0.0.1:47321/session", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+            mode: "cors"
+          });
+          if (res.ok) return true;
+        } catch (_) {}
+
         return false;
       } catch (_) {
         return false;
@@ -157,7 +162,9 @@
     async function ensureDesktopSession() {
       if (!isDesktopApp) return true;
       sessionGate.hidden = false;
-      for (let i = 0; i < 30; i++) {
+
+      // Try for ~6 seconds, then let the user through so they aren't stuck
+      for (let i = 0; i < 12; i++) {
         const ok = await shareSessionWithDesktop();
         if (ok) {
           sessionGate.hidden = true;
@@ -165,11 +172,12 @@
         }
         await new Promise(r => setTimeout(r, 500));
       }
-      // Still failed — keep gate up and keep retrying forever in background
+
+      // Give up blocking — hide gate and keep retrying quietly in the background
+      sessionGate.hidden = true;
       setInterval(async () => {
-        const ok = await shareSessionWithDesktop();
-        if (ok) sessionGate.hidden = true;
-      }, 1500);
+        await shareSessionWithDesktop();
+      }, 2000);
       return false;
     }
 
@@ -181,7 +189,7 @@
       }
       currentUser = user;
 
-      // Must successfully share session with desktop backend before continuing
+      // Try to share session; don't block forever
       await ensureDesktopSession();
 
       supabase.auth.onAuthStateChange((_event, session) => {
