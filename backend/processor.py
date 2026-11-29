@@ -19,6 +19,9 @@ supabase=create_client(URL, KEY) if KEY else None
 GEMINI_API_KEY=os.getenv("GEMINI_API_KEY")
 ai_client=genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
+# Cloudflare R2 public endpoint (source recordings are uploaded here by the desktop app)
+R2_PUBLIC_BASE = os.getenv("R2_PUBLIC_URL", "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev").rstrip("/")
+
 def run(cmd):
     result=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     if result.returncode:
@@ -26,14 +29,17 @@ def run(cmd):
     return result.stdout
 
 def download_source(path,target):
-    signed=supabase.storage.from_(BUCKET).create_signed_url(path,3600)
-    url=signed.get("signedURL") or signed.get("signedUrl")
-    if not url: raise RuntimeError("Could not create source download URL")
-    with requests.get(url,stream=True,timeout=(30,300)) as response:
+    """Download the original recording from Cloudflare R2."""
+    url = f"{R2_PUBLIC_BASE}/{path.lstrip('/')}"
+    log.info("Downloading source from R2: %s", url)
+    with requests.get(url, stream=True, timeout=(30, 600)) as response:
         response.raise_for_status()
-        with open(target,"wb") as out:
-            for chunk in response.iter_content(8*1024*1024):
-                if chunk: out.write(chunk)
+        with open(target, "wb") as out:
+            for chunk in response.iter_content(8 * 1024 * 1024):
+                if chunk:
+                    out.write(chunk)
+    if not os.path.getsize(target):
+        raise RuntimeError("Downloaded file is empty")
 
 def tus_upload(local_path, object_path, content_type="video/mp4"):
     STORAGE_URL=URL.replace(".supabase.co",".storage.supabase.co")
@@ -81,13 +87,12 @@ def verify_storage_object(object_path, local_path):
 
 def delete_source_after_verification(source_path):
     """Delete the original only after every derived match has been verified."""
-    supabase.storage.from_(BUCKET).remove([source_path])
-    parent, _, filename = source_path.rpartition("/")
-    remaining = supabase.storage.from_(BUCKET).list(
-        parent, {"search": filename, "limit": 100}
-    )
-    if any(item.get("name") == filename for item in (remaining or [])):
-        raise RuntimeError("Original deletion could not be verified; original retained.")
+    # Originals now live in R2; deletion of the R2 object is optional and done by the desktop app
+    # after a successful upload. Here we only clean up if the object was also in Supabase.
+    try:
+        supabase.storage.from_(BUCKET).remove([source_path])
+    except Exception:
+        log.info("Source %s was not in Supabase Storage (expected for R2 uploads)", source_path)
 
 def probe(path):
     raw=run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",path])
@@ -275,7 +280,7 @@ def process_job(job):
 def main():
     if not supabase:
         raise RuntimeError("SUPABASE_SERVICE_ROLE_KEY is required.")
-    log.info("HuntSense long-recording processor started")
+    log.info("HuntSense long-recording processor started (R2 source downloads)")
     while True:
         result=supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
         if result.data:
