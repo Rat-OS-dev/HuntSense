@@ -10,7 +10,7 @@ import boto3
 from botocore.config import Config
 
 load_dotenv()
-SUPABASE_URL = "https://supabase.co"
+SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY") # Paste your Supabase secret service_role key in .env
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
