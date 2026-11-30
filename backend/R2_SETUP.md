@@ -20,7 +20,7 @@ Set these secret environment variables on BOTH Render services:
 
 The worker also needs `GEMINI_API_KEY` if AI clip notes are enabled. Keep the existing `SUPABASE_URL`. Do not add any R2 credentials to the desktop app or website.
 
-The scheduled GitHub Actions processor also needs repository Actions secrets named `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`, in addition to `SUPABASE_SERVICE_ROLE_KEY`.
+The Render background worker is the single queue processor. GitHub Actions must not run a second processor against the same queue, because two workers could pick up the same queued job. The GitHub Actions workflow instead checks the live API/R2 bucket and browser CORS preflight, then publishes a downloadable source ZIP artifact. No R2 or Supabase secrets are needed in GitHub Actions.
 
 The desktop and website currently call `https://huntsense-r2-api.onrender.com`. Confirm that Render assigns this exact service hostname; if it differs, update `R2_API_URL` in `desktop/src-tauri/src/lib.rs` and `R2_API` in `index.html` and `match.html`.
 
@@ -39,7 +39,7 @@ aws s3api put-bucket-cors \
 
 ## 4. Deploy and verify
 
-Deploy the Render services, then check:
+Deploy both Render services and set all four secret variables on BOTH services (`SUPABASE_SERVICE_ROLE_KEY`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`). The worker will restart until these are present. The API health check now verifies that it can access the configured R2 bucket, not merely that the web process started. Then check:
 
 ```
 https://huntsense-r2-api.onrender.com/health
