@@ -122,7 +122,13 @@ class AbortRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "storage": "cloudflare-r2"}
+    """Verify both the API process and its configured R2 bucket credentials."""
+    try:
+        r2().head_bucket(Bucket=R2_BUCKET)
+    except Exception as exc:
+        # Keep credentials and provider details out of the public health response.
+        raise HTTPException(503, f"R2 bucket check failed ({type(exc).__name__}).") from exc
+    return {"ok": True, "storage": "cloudflare-r2", "bucket": R2_BUCKET}
 
 
 @app.post("/v1/uploads/multipart")
