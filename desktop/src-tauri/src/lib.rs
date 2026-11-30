@@ -288,7 +288,29 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
                 .to_string()
         })?;
 
-    let file = File::open(path).map_err(|e| format!("Could not open the recording: {e}"))?;
+    // Compress harder before upload so a 1-hour recording does not take an hour
+    let compressed_path = path.with_file_name(format!("upload-{}.mp4", uuid::Uuid::new_v4()));
+    let ffmpeg = bundled_ffmpeg_path(app);
+    let compress_ok = Command::new(&ffmpeg)
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args([
+            "-vf", "scale=-2:720",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+            "-c:a", "aac", "-b:a", "96k",
+            "-movflags", "+faststart",
+        ])
+        .arg(&compressed_path)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let upload_path = if compress_ok && compressed_path.exists() {
+        compressed_path
+    } else {
+        path.to_path_buf()
+    };
+
+    let file = File::open(&upload_path).map_err(|e| format!("Could not open the recording: {e}"))?;
     let file_size = file.metadata().map_err(|e| format!("Could not inspect the recording: {e}"))?.len();
     if file_size == 0 { return Err("The recording is empty.".into()); }
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hunt-showdown.mp4");
@@ -317,7 +339,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let part_size = upload_info["part_size"].as_u64().unwrap_or(R2_PART_SIZE as u64) as usize;
 
     let upload_result = (|| -> Result<(), String> {
-        let mut source = File::open(path).map_err(|e| e.to_string())?;
+        let mut source = File::open(&upload_path).map_err(|e| e.to_string())?;
         let mut parts = Vec::new();
         let mut part_number = 1u32;
         let mut uploaded = 0u64;
@@ -412,6 +434,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         ));
     }
 
+    let _ = std::fs::remove_file(&upload_path);
     if let Err(error) = std::fs::remove_file(path) {
         return Err(format!(
             "Uploaded to HuntSense, but the local file could not be deleted: {error}"
