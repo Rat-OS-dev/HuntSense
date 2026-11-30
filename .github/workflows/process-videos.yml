@@ -28,14 +28,29 @@ jobs:
         run: |
           python - <<'PY'
           import json
+          import time
           import urllib.request
 
           url = "https://huntsense-r2-api.onrender.com/health"
-          with urllib.request.urlopen(url, timeout=30) as response:
-              payload = json.load(response)
-          if payload.get("ok") is not True or payload.get("storage") != "cloudflare-r2":
-              raise SystemExit(f"Unexpected API health response: {payload}")
-          print("HuntSense API and R2 bucket are reachable.")
+          last_error = None
+          for attempt in range(18):
+              try:
+                  with urllib.request.urlopen(url, timeout=30) as response:
+                      payload = json.load(response)
+                  if (
+                      payload.get("ok") is True
+                      and payload.get("storage") == "cloudflare-r2"
+                      and payload.get("bucket") == "huntsense-videos"
+                  ):
+                      print("HuntSense API can access the huntsense-videos R2 bucket.")
+                      break
+                  last_error = f"API is not yet reporting a verified R2 bucket: {payload}"
+              except Exception as exc:
+                  last_error = str(exc)
+              if attempt < 17:
+                  time.sleep(10)
+          else:
+              raise SystemExit(f"R2 API health check did not pass: {last_error}")
           PY
 
       - name: Check GitHub Pages CORS preflight
