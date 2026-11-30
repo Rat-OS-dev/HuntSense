@@ -8,3 +8,4 @@ tensorflow-hub
 numpy
 python-dotenv
 pytesseract
+boto3

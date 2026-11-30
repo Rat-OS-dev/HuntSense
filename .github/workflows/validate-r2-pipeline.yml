@@ -1,0 +1,40 @@
+name: Validate HuntSense R2 pipeline
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "index.html"
+      - "match.html"
+      - "desktop/src-tauri/**"
+      - "render.yaml"
+      - ".github/workflows/validate-r2-pipeline.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check Python syntax
+        run: python -m compileall -q backend
+      - name: Check inline JavaScript syntax
+        run: |
+          python - <<'PY'
+          import pathlib, re, subprocess, tempfile
+          for page in ("index.html", "match.html"):
+              text = pathlib.Path(page).read_text()
+              for number, script in enumerate(re.findall(r"<script[^>]*>(.*?)</script>", text, re.S), 1):
+                  if not script.strip():
+                      continue
+                  with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False) as handle:
+                      handle.write(script)
+                      name = handle.name
+                  subprocess.run(["node", "--check", name], check=True)
+          PY

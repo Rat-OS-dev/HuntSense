@@ -6,13 +6,40 @@ from dotenv import load_dotenv
 from supabase import create_client
 from ultralytics import YOLO
 from google import genai
+import boto3
+from botocore.config import Config
 
 load_dotenv()
-SUPABASE_URL = "https://supabase.co"
+SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY") # Paste your Supabase secret service_role key in .env
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+
+R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"]
+R2_ACCESS_KEY_ID = os.environ["R2_ACCESS_KEY_ID"]
+R2_SECRET_ACCESS_KEY = os.environ["R2_SECRET_ACCESS_KEY"]
+R2_BUCKET = os.getenv("R2_BUCKET", "huntsense-videos")
+R2_PUBLIC_URL = os.environ["R2_PUBLIC_URL"].rstrip("/")
+r2 = boto3.client(
+    "s3",
+    endpoint_url=f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
+    aws_access_key_id=R2_ACCESS_KEY_ID,
+    aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+    region_name="auto",
+    config=Config(signature_version="s3v4"),
+)
+
+def r2_download(key, destination):
+    r2.download_file(R2_BUCKET, key, destination)
+
+def r2_upload_file(source, key, content_type="video/mp4"):
+    from boto3.s3.transfer import TransferConfig
+    r2.upload_file(
+        source, R2_BUCKET, key,
+        ExtraArgs={"ContentType": content_type},
+        Config=TransferConfig(multipart_threshold=64 * 1024 * 1024, multipart_chunksize=64 * 1024 * 1024),
+    )
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
 ocr_reader = easyocr.Reader(["en"], gpu=True)
 
@@ -61,9 +88,7 @@ def analyze_match(match_row, track_zombies):
 
     raw_video = f"/tmp/{match_id}_raw.mp4"
     compressed_video = f"/tmp/{match_id}_web.mp4"
-    data = supabase.storage.from_("videos").download(match_row["video_path"])
-    with open(raw_video, "wb") as f:
-        f.write(data)
+    r2_download(match_row["video_path"], raw_video)
 
     cap = cv2.VideoCapture(raw_video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 60.0
@@ -106,8 +131,8 @@ def analyze_match(match_row, track_zombies):
             if (0.70 <= conf < 0.90) or (0.25 <= conf < 0.70 and random.random() < 0.05):
                 snap_name = f"review/{match_id}_{frame_idx}.jpg"
                 _, buf = cv2.imencode(".jpg", frame)
-                supabase.storage.from_("videos").upload(snap_name, buf.tobytes())
-                pub_url = supabase.storage.from_("videos").get_public_url(snap_name)
+                r2.put_object(Bucket=R2_BUCKET, Key=snap_name, Body=buf.tobytes(), ContentType="image/jpeg")
+                pub_url = f"{R2_PUBLIC_URL}/{snap_name}"
                 supabase.table("yolo_review_queue").insert({
                     "image_url": pub_url,
                     "predicted_label": cls_name,
@@ -154,8 +179,7 @@ def analyze_match(match_row, track_zombies):
 
     # Compress full match for web streaming & upload back to Supabase
     compress_video(raw_video, compressed_video)
-    with open(compressed_video, "rb") as f:
-        supabase.storage.from_("videos").upload(match_row["video_path"], f.read(), {"upsert": "true"})
+    r2_upload_file(compressed_video, match_row["video_path"])
 
     # Send ONLY short fight clips to Gemini 3.8 Flash for weekly mistake aggregation
     for idx, fight in enumerate(fights):

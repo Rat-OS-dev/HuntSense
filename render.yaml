@@ -1,4 +1,26 @@
 services:
+  - type: web
+    name: huntsense-r2-api
+    runtime: python
+    plan: starter
+    region: oregon
+    autoDeploy: yes
+    buildCommand: pip install -r backend/api-requirements.txt
+    startCommand: uvicorn backend.r2_api:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: SUPABASE_URL
+        value: https://rtyzudbbwoulrysvypql.supabase.co
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        value: huntsense-videos
+
   - type: worker
     name: huntsense-video-processor
     runtime: docker
@@ -12,6 +34,14 @@ services:
         value: https://rtyzudbbwoulrysvypql.supabase.co
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        value: huntsense-videos
       - key: GEMINI_API_KEY
         sync: false
       - key: YOLO_MODEL_STORAGE_PATH

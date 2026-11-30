@@ -1,44 +1,89 @@
-name: Process HuntSense Videos
+name: HuntSense R2 health check and download package
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'   # every 5 minutes
-  workflow_dispatch:         # allow manual trigger
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "index.html"
+      - "match.html"
+      - "desktop/src-tauri/**"
+      - "render.yaml"
+      - ".github/workflows/**"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  process:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install system deps
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg tesseract-ocr
-
-      - name: Install Python deps
-        run: pip install -r backend/processor-requirements.txt
-
-      - name: Run processor once
-        env:
-          SUPABASE_URL: https://rtyzudbbwoulrysvypql.supabase.co
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          R2_PUBLIC_URL: https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev
+      - name: Check live API and R2 bucket access
         run: |
-          python -c "
-          import sys
-          sys.path.insert(0, 'backend')
-          from processor import process_job, supabase
-          if not supabase:
-              raise SystemExit('SUPABASE_SERVICE_ROLE_KEY secret is missing')
-          result = supabase.table('video_processing_jobs').select('*').eq('status','queued').order('created_at').limit(1).execute()
-          if result.data:
-              print('Processing job', result.data[0]['id'])
-              process_job(result.data[0])
+          python - <<'PY'
+          import json
+          import time
+          import urllib.request
+
+          url = "https://huntsense-r2-api.onrender.com/health"
+          last_error = None
+          for attempt in range(18):
+              try:
+                  with urllib.request.urlopen(url, timeout=30) as response:
+                      payload = json.load(response)
+                  if (
+                      payload.get("ok") is True
+                      and payload.get("storage") == "cloudflare-r2"
+                      and payload.get("bucket") == "huntsense-videos"
+                  ):
+                      print("HuntSense API can access the huntsense-videos R2 bucket.")
+                      break
+                  last_error = f"API is not yet reporting a verified R2 bucket: {payload}"
+              except Exception as exc:
+                  last_error = str(exc)
+              if attempt < 17:
+                  time.sleep(10)
           else:
-              print('No queued jobs')
-          "
+              raise SystemExit(f"R2 API health check did not pass: {last_error}")
+          PY
+
+      - name: Check GitHub Pages CORS preflight
+        run: |
+          python - <<'PY'
+          import urllib.request
+
+          request = urllib.request.Request(
+              "https://huntsense-r2-api.onrender.com/v1/uploads/multipart",
+              method="OPTIONS",
+              headers={
+                  "Origin": "https://rat-os-dev.github.io",
+                  "Access-Control-Request-Method": "POST",
+                  "Access-Control-Request-Headers": "authorization,content-type",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              headers = {key.lower(): value for key, value in response.headers.items()}
+          if headers.get("access-control-allow-origin") != "https://rat-os-dev.github.io":
+              raise SystemExit("The R2 API is not allowing the HuntSense GitHub Pages origin.")
+          allowed = headers.get("access-control-allow-headers", "").lower()
+          if "authorization" not in allowed or "content-type" not in allowed:
+              raise SystemExit("The R2 API CORS response is missing required request headers.")
+          print("Browser upload CORS preflight passed.")
+          PY
+
+      - name: Package HuntSense source for download
+        run: git archive --format=zip --output=HuntSense-source.zip HEAD
+
+      - name: Upload downloadable source package
+        uses: actions/upload-artifact@v4
+        with:
+          name: HuntSense-source
+          path: HuntSense-source.zip
+          if-no-files-found: error
+          retention-days: 14

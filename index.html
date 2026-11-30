@@ -101,8 +101,7 @@
 
   <script type="module">
     import { supabase } from "./supabase.js";
-    import * as tus from "https://esm.sh/tus-js-client@4.3.1";
-
+    
     const addBtn = document.getElementById("add-video-btn");
     const fileInput = document.getElementById("video-file-input");
     const titleModal = document.getElementById("title-modal");
@@ -117,7 +116,18 @@
     const pageLabel = document.getElementById("video-page-label");
 
     const PAGE_SIZE = 8;
-    const VIDEO_BUCKET = "huntsense-videos";
+    const R2_API = "https://huntsense-r2-api.onrender.com";
+    const R2_PART_SIZE = 64 * 1024 * 1024;
+    async function r2Api(route, body, accessToken) {
+      const response = await fetch(R2_API + route, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + accessToken },
+        body: JSON.stringify(body)
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail || "R2 request failed (" + response.status + ").");
+      return result;
+    }
     const MAX_VIDEO_SECONDS = 10 * 60 * 60;
     let pendingFile = null;
     let currentUser = null;
@@ -393,8 +403,9 @@
             .from("video_processing_jobs").select("id,source_path")
             .eq("id", job.id).eq("user_id", currentUser.id).single();
           if (lookupError || !sourceJob) throw new Error(lookupError?.message || "Recording not found.");
-          const { error: storageError } = await supabase.storage.from(VIDEO_BUCKET).remove([sourceJob.source_path]);
-          if (storageError) throw new Error("Could not delete the original recording: " + storageError.message);
+          const { data: { session } } = await supabase.auth.getSession();
+          if (!session?.access_token) throw new Error("Your session expired. Please sign in again.");
+          await r2Api("/v1/objects/delete", { key: sourceJob.source_path }, session.access_token);
           const { error: rowError } = await supabase.from("video_processing_jobs")
             .delete().eq("id", job.id).eq("user_id", currentUser.id);
           if (rowError) throw new Error("Recording file was deleted, but its processing entry could not be removed: " + rowError.message);
@@ -479,57 +490,71 @@
 
       const fileToUpload = pendingFile;
       const extension = fileToUpload.name.split(".").pop().toLowerCase();
-      const storagePath = currentUser.id + "/recordings/" + crypto.randomUUID() + "." + extension;
-
+      const contentType = fileToUpload.type || "video/" + extension;
       saveTitleBtn.disabled = true;
       saveTitleBtn.textContent = "Uploading…";
-      statusMsg.textContent = "Starting resumable upload for " + fileToUpload.name + "…";
+      statusMsg.textContent = "Starting direct-to-R2 multipart upload for " + fileToUpload.name + "…";
 
-      let uploaded = false;
+      let uploadInfo = null;
+      let completed = false;
       try {
         const { data: { session }, error: sessionError } = await supabase.auth.getSession();
         if (sessionError || !session?.access_token) throw new Error("Your session expired. Please sign in again.");
-        const endpoint = "https://rtyzudbbwoulrysvypql.supabase.co/storage/v1/upload/resumable";
-        await new Promise((resolve, reject) => {
-          const upload = new tus.Upload(fileToUpload, {
-            endpoint,
-            retryDelays: [0, 1000, 3000, 5000, 10000, 20000],
-            chunkSize: 6 * 1024 * 1024,
-            headers: {
-              authorization: "Bearer " + session.access_token,
-              apikey: "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C"
-            },
-            metadata: {
-              bucketName: VIDEO_BUCKET,
-              objectName: storagePath,
-              contentType: fileToUpload.type || "video/" + extension,
-              cacheControl: "3600"
-            },
-            onError: reject,
-            onProgress: (bytesUploaded, bytesTotal) => {
-              const pct = Math.round((bytesUploaded / bytesTotal) * 100);
-              statusMsg.textContent = "Uploading recording… " + pct + "% (" + (bytesUploaded / 1024 / 1024).toFixed(0) + " / " + (bytesTotal / 1024 / 1024).toFixed(0) + " MB)";
-            },
-            onSuccess: resolve
-          });
-          upload.findPreviousUploads().then(previous => {
-            if (previous.length) upload.resumeFromPreviousUpload(previous[0]);
-            upload.start();
-          }).catch(reject);
-        });
-        uploaded = true;
 
-        statusMsg.textContent = "Upload complete. Adding it to the processing queue…";
+        uploadInfo = await r2Api("/v1/uploads/multipart", {
+          filename: fileToUpload.name,
+          content_type: contentType,
+          size: fileToUpload.size
+        }, session.access_token);
+
+        const parts = [];
+        const partSize = uploadInfo.part_size || R2_PART_SIZE;
+        const partCount = Math.ceil(fileToUpload.size / partSize);
+        for (let partNumber = 1; partNumber <= partCount; partNumber++) {
+          const start = (partNumber - 1) * partSize;
+          const chunk = fileToUpload.slice(start, Math.min(start + partSize, fileToUpload.size));
+          let lastError = null;
+          for (let attempt = 0; attempt < 5; attempt++) {
+            try {
+              const { url } = await r2Api("/v1/uploads/part-url", {
+                key: uploadInfo.key,
+                upload_id: uploadInfo.upload_id,
+                part_number: partNumber
+              }, session.access_token);
+              const response = await fetch(url, { method: "PUT", body: chunk });
+              if (!response.ok) throw new Error("R2 rejected part " + partNumber + " (" + response.status + ").");
+              const etag = response.headers.get("ETag");
+              if (!etag) throw new Error("R2 did not return the ETag for part " + partNumber + ". Check the bucket CORS expose headers.");
+              parts.push({ PartNumber: partNumber, ETag: etag });
+              lastError = null;
+              break;
+            } catch (error) {
+              lastError = error;
+              await new Promise(resolve => setTimeout(resolve, Math.min(1000 * (attempt + 1), 5000)));
+            }
+          }
+          if (lastError) throw lastError;
+          const uploadedBytes = Math.min(partNumber * partSize, fileToUpload.size);
+          const pct = Math.round((uploadedBytes / fileToUpload.size) * 100);
+          statusMsg.textContent = "Uploading to Cloudflare R2… " + pct + "% (" + (uploadedBytes / 1024 / 1024).toFixed(0) + " / " + (fileToUpload.size / 1024 / 1024).toFixed(0) + " MB)";
+        }
+
+        await r2Api("/v1/uploads/complete", {
+          key: uploadInfo.key,
+          upload_id: uploadInfo.upload_id,
+          parts
+        }, session.access_token);
+        completed = true;
+
+        statusMsg.textContent = "R2 upload complete. Adding it to the processing queue…";
         const { error: insertError } = await supabase.from("video_processing_jobs").insert({
           user_id: currentUser.id,
-          source_path: storagePath,
+          source_path: uploadInfo.key,
           source_title: title,
           status: "queued"
         });
 
-        if (insertError) {
-          throw new Error("The recording uploaded, but could not be queued: " + insertError.message);
-        }
+        if (insertError) throw new Error("The recording uploaded to R2, but could not be queued: " + insertError.message);
 
         titleModal.hidden = true;
         pendingFile = null;
@@ -539,9 +564,14 @@
         statusMsg.textContent = "“" + title + "” uploaded. Match splitting and analysis are queued.";
         await loadMatches();
       } catch (error) {
-        if (uploaded) {
-          const { error: cleanupError } = await supabase.storage.from(VIDEO_BUCKET).remove([storagePath]);
-          if (cleanupError) console.error("Could not clean up incomplete video upload:", cleanupError);
+        if (uploadInfo) {
+          try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (session?.access_token) {
+              if (completed) await r2Api("/v1/objects/delete", { key: uploadInfo.key }, session.access_token);
+              else await r2Api("/v1/uploads/abort", { key: uploadInfo.key, upload_id: uploadInfo.upload_id }, session.access_token);
+            }
+          } catch (cleanupError) { console.error("Could not clean up failed R2 upload:", cleanupError); }
         }
         console.error("HuntSense video save failed:", error);
         statusMsg.textContent = error?.message || "The video could not be saved. Please try again.";
