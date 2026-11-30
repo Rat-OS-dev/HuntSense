@@ -103,14 +103,14 @@ def text_at(frame):
     return re.sub(r"[^A-Z0-9 ]"," ",pytesseract.image_to_string(gray).upper())
 
 def find_rounds(path):
-    """Find match segments inside one continuous recording.
+    """Detect match segments inside one continuous recording.
 
-    A match starts when the "RISE UP / DAMNED SOULS" screen is seen.
-    A match ends when a lobby / return-to-menu screen appears
-    (or at the next match start / end of recording if no end screen is found).
+    Start: flexible signals that a match has begun (Rise Up, Hunt, Bounty,
+    Match Found, Loading into map, Contract, etc.). Text changes between
+    updates, so several phrases are accepted.
 
-    Only these match segments are returned. Everything else (lobby, menu,
-    loading, time between matches) is discarded and never uploaded.
+    End: only when returning to the main menu / lobby. Death screens are
+    ignored (you can be revived).
     """
     cap=cv2.VideoCapture(path)
     duration=probe(path)
@@ -119,6 +119,27 @@ def find_rounds(path):
     last_start=-9999
     last_end=-9999
     sec=0.0
+
+    # Flexible match-start signals
+    start_phrases = (
+        "RISE UP", "DAMNED SOULS", "DAMNED", "SOULS",
+        "MATCH FOUND", "LOADING MAP", "LOADING INTO",
+        "BOUNTY HUNT", "BOUNTY", "CONTRACT", "ENTERING",
+        "HUNT SHOWDOWN", "THE HUNT", "HUNT",
+    )
+    # Explicit main-menu / lobby-return only
+    end_phrases = (
+        "RETURN TO LOBBY", "BACK TO LOBBY", "RETURN TO MENU",
+        "RETURN TO MAIN", "MAIN MENU", "MATCH SUMMARY",
+        "MISSION SUMMARY", "PLAY AGAIN", "CONTINUE TO LOBBY",
+        "LOBBY",
+    )
+    # Death-related text we deliberately ignore
+    death_phrases = (
+        "YOU DIED", "DEFEATED", "SPECTATE", "REVIVE",
+        "DEAD", "KILLED", "ELIMINATED", "GAME OVER",
+    )
+
     while sec < duration:
         cap.set(cv2.CAP_PROP_POS_MSEC, sec*1000)
         ok,frame=cap.read()
@@ -126,31 +147,34 @@ def find_rounds(path):
             sec += 2
             continue
         compact=" ".join(text_at(frame).split())
-        # Match start: Rise Up / Damned Souls screen
-        if "RISE UP" in compact and ("DAMNED" in compact or "SOULS" in compact):
-            if sec-last_start>180:
+
+        # Skip death screens entirely
+        if any(p in compact for p in death_phrases):
+            sec += 2
+            continue
+
+        # Match start
+        if any(p in compact for p in start_phrases):
+            if sec - last_start > 180:
                 starts.append(sec)
-                last_start=sec
-        # Match end: loading back to lobby / main menu screens
-        lobby_terms=sum(term in compact for term in (
-            "RETURN TO LOBBY","BACK TO LOBBY","MATCH SUMMARY",
-            "MISSION SUMMARY","PLAY AGAIN","RETURN TO MENU",
-            "RETURN TO MAIN","MAIN MENU","LOBBY","CONTINUE"
-        ))
-        if lobby_terms>=1 and starts and sec>starts[-1]+120 and sec-last_end>90:
+                last_start = sec
+
+        # Match end: main menu / lobby only, after a match has started
+        if any(p in compact for p in end_phrases) and starts and sec > starts[-1] + 120 and sec - last_end > 90:
             ends.append(sec)
-            last_end=sec
+            last_end = sec
+
         sec += 2
     cap.release()
+
     rounds=[]
     for i,start in enumerate(starts):
         next_start=starts[i+1] if i+1<len(starts) else duration
-        possible=[e for e in ends if start+120<e<next_start]
+        possible=[e for e in ends if start+120 < e < next_start]
         end=possible[0] if possible else next_start
-        # Keep a small buffer around the detected screens
-        rounds.append((max(0,start-4),min(duration,end+2)))
-    # Only keep segments that are long enough to be real matches
-    return duration,[(a,b) for a,b in rounds if b-a>=120]
+        rounds.append((max(0, start-4), min(duration, end+2)))
+    return duration, [(a,b) for a,b in rounds if b-a >= 120]
+
 
 def compress_source(source,target):
     run(["ffmpeg","-hide_banner","-loglevel","error","-y","-i",source,
