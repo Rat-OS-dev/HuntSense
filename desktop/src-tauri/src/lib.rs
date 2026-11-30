@@ -145,7 +145,7 @@ pub fn run() {
                             .app_data_dir()
                             .unwrap_or_else(|_| std::env::temp_dir().join("HuntSense"));
                         let ffmpeg = bundled_ffmpeg_path(&app_handle2);
-                        match record_game_window(game_pid, window, &recording_dir, &ffmpeg) {
+                        match record_game_window(&app_handle2, game_pid, window, &recording_dir, &ffmpeg) {
                             Ok(path) => {
                                 notify(
                                     &app_handle2,
@@ -178,11 +178,6 @@ pub fn run() {
                     while is_pid_running(game_pid) {
                         thread::sleep(GAME_POLL);
                     }
-                    notify(
-                        &app_handle2,
-                        "Hunt: Showdown closed",
-                        "Recording stopped because the game process exited.",
-                    );
                 }
                 thread::sleep(GAME_POLL);
             });
@@ -667,6 +662,7 @@ where
 }
 
 fn record_game_window(
+    app: &tauri::AppHandle,
     pid: Pid,
     window: Window,
     recording_dir: &Path,
@@ -699,6 +695,7 @@ fn record_game_window(
 
     let started = Instant::now();
     let frame_count = stream_window_frames(
+        app,
         pid,
         &window,
         &mut encoder,
@@ -841,6 +838,7 @@ fn spawn_video_encoder(
 }
 
 fn stream_window_frames(
+    app: &tauri::AppHandle,
     pid: Pid,
     window: &Window,
     encoder: &mut Child,
@@ -900,6 +898,13 @@ fn stream_window_frames(
         }
     }
     drop(stdin);
+    if !is_pid_running(pid) {
+        notify(
+            app,
+            "Hunt: Showdown ended",
+            "The game has closed. HuntSense is finishing your recording now.",
+        );
+    }
     Ok(frames)
 }
 
