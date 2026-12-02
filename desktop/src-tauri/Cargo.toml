@@ -24,3 +24,4 @@ uuid = { version = "1", features = ["v4"] }
 urlencoding = "2"
 cpal = "0.15"
 hound = "3.5"
+rust-s3 = { version = "0.37", features = ["sync-native-tls"] }
