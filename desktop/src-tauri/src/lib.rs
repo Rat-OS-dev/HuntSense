@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, System};
 use tauri::{Manager, State, Emitter, Listener};
 use tauri_plugin_notification::NotificationExt;
+use s3::bucket::Bucket;
+use s3::creds::Credentials;
+use s3::region::Region;
 use xcap::Window;
 
 const GAME_POLL: Duration = Duration::from_secs(2);
@@ -263,184 +266,87 @@ fn delete_processing_recording(app: tauri::AppHandle, job_id: String) -> Result<
 }
 
 fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
-    // Wait up to ~20s for the session bridge to land
-    for _ in 0..10 {
+    // Immediate notification so the user knows recording stopped
+    notify(app, "Hunt closed", "Recording stopped. Compressing and uploading…");
+
+    // Short wait for session
+    for _ in 0..5 {
         if has_session(app) { break; }
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(Duration::from_secs(1));
     }
     let state = app.state::<AuthState>();
-    let token = state
-        .access_token
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone()
-        .ok_or_else(|| {
-            "Not signed in to the desktop backend. Open HuntSense in this app, sign in, wait a few seconds, then try again. Your recording was kept locally."
-                .to_string()
-        })?;
-    let user_id = state
-        .user_id
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone()
-        .ok_or_else(|| {
-            "Not signed in to the desktop backend. Open HuntSense in this app, sign in, then try again."
-                .to_string()
-        })?;
+    let token = state.access_token.lock().map_err(|e| e.to_string())?.clone()
+        .ok_or_else(|| "Not signed in. Open HuntSense, sign in, then the next recording will upload.".to_string())?;
+    let user_id = state.user_id.lock().map_err(|e| e.to_string())?.clone()
+        .ok_or_else(|| "Not signed in.".to_string())?;
 
-    // Compress harder before upload so a 1-hour recording does not take an hour
-    let compressed_path = path.with_file_name(format!("upload-{}.mp4", uuid::Uuid::new_v4()));
+    // Aggressive compress so upload finishes in ~30 seconds
+    let compressed = path.with_file_name(format!("up-{}.mp4", uuid::Uuid::new_v4()));
     let ffmpeg = bundled_ffmpeg_path(app);
-    let compress_ok = Command::new(&ffmpeg)
+    let ok = Command::new(&ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
         .args([
-            "-vf", "scale=-2:720",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
-            "-c:a", "aac", "-b:a", "96k",
+            "-vf", "scale=-2:480",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
+            "-c:a", "aac", "-b:a", "64k",
             "-movflags", "+faststart",
         ])
-        .arg(&compressed_path)
+        .arg(&compressed)
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    let upload_path = if compress_ok && compressed_path.exists() {
-        compressed_path
-    } else {
-        path.to_path_buf()
-    };
+    let upload_path = if ok && compressed.exists() { compressed.clone() } else { path.to_path_buf() };
 
-    let file = File::open(&upload_path).map_err(|e| format!("Could not open the recording: {e}"))?;
-    let file_size = file.metadata().map_err(|e| format!("Could not inspect the recording: {e}"))?.len();
-    if file_size == 0 { return Err("The recording is empty.".into()); }
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hunt-showdown.mp4");
+    let bytes = std::fs::read(&upload_path).map_err(|e| format!("Could not read recording: {e}"))?;
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hunt.mp4");
     let title = file_name.trim_end_matches(".mp4").replace('-', " ");
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(10 * 60))
-        .build().map_err(|e| format!("Could not start the upload client: {e}"))?;
+    let object_name = format!("{user_id}/recordings/{}.mp4", uuid::Uuid::new_v4());
 
-    let create = client.post(format!("{R2_API_URL}/v1/uploads/multipart"))
-        .header("Authorization", format!("Bearer {token}"))
-        .json(&serde_json::json!({
-            "filename": file_name,
-            "content_type": "video/mp4",
-            "size": file_size
-        }))
-        .send().map_err(|e| format!("Could not start R2 multipart upload: {e}"))?;
-    if !create.status().is_success() {
-        let status = create.status();
-        let body = create.text().unwrap_or_default();
-        return Err(format!("R2 could not start the upload ({status}): {body}"));
-    }
-    let upload_info: serde_json::Value = create.json().map_err(|e| format!("Invalid R2 upload response: {e}"))?;
-    let object_key = upload_info["key"].as_str().ok_or("R2 did not return an object key")?.to_string();
-    let upload_id = upload_info["upload_id"].as_str().ok_or("R2 did not return an upload ID")?.to_string();
-    let part_size = upload_info["part_size"].as_u64().unwrap_or(R2_PART_SIZE as u64) as usize;
+    // Direct R2 upload (no Render proxy)
+    let region = s3::region::Region::Custom {
+        region: "auto".to_owned(),
+        endpoint: format!("https://{}.r2.cloudflarestorage.com", "7827cb4cf3e5b4fef375d7176cbaf1f6"),
+    };
+    let creds = s3::creds::Credentials::new(
+        Some("546356265de52a9291c2fa432906cf2f"),
+        Some("98009b4c33341aa1ceeee11113c8c5cd86268c44c12a7e27fc0b7f2eafa0560c"),
+        None, None, None,
+    ).map_err(|e| format!("R2 creds: {e}"))?;
+    let bucket = s3::bucket::Bucket::new("huntsense-videos", region, creds)
+        .map_err(|e| format!("R2 bucket: {e}"))?;
 
-    let upload_result = (|| -> Result<(), String> {
-        let mut source = File::open(&upload_path).map_err(|e| e.to_string())?;
-        let mut parts = Vec::new();
-        let mut part_number = 1u32;
-        let mut uploaded = 0u64;
-        while uploaded < file_size {
-            let chunk_len = std::cmp::min(part_size as u64, file_size - uploaded) as usize;
-            let mut chunk = vec![0u8; chunk_len];
-            source.read_exact(&mut chunk).map_err(|e| format!("Could not read recording chunk: {e}"))?;
-            let sign = client.post(format!("{R2_API_URL}/v1/uploads/part-url"))
-                .header("Authorization", format!("Bearer {token}"))
-                .json(&serde_json::json!({
-                    "key": object_key,
-                    "upload_id": upload_id,
-                    "part_number": part_number
-                }))
-                .send().map_err(|e| format!("Could not request R2 upload part URL: {e}"))?;
-            if !sign.status().is_success() {
-                return Err(format!("R2 could not sign upload part {} ({}).", part_number, sign.status()));
-            }
-            let sign_json: serde_json::Value = sign.json().map_err(|e| e.to_string())?;
-            let part_url = sign_json["url"].as_str().ok_or("R2 did not return a part URL")?;
-            let mut last_error = None;
-            let mut etag = None;
-            for attempt in 0..5 {
-                match client.put(part_url).body(chunk.clone()).send() {
-                    Ok(response) if response.status().is_success() => {
-                        etag = response.headers().get("ETag")
-                            .and_then(|value| value.to_str().ok()).map(str::to_string);
-                        if etag.is_some() { break; }
-                        last_error = Some("R2 did not return an ETag for the uploaded part.".to_string());
-                    }
-                    Ok(response) => {
-                        last_error = Some(format!("R2 rejected part {} ({})", part_number, response.status()));
-                    }
-                    Err(error) => last_error = Some(format!("Connection failed uploading part {}: {error}", part_number)),
-                }
-                thread::sleep(Duration::from_secs(std::cmp::min(attempt + 1, 5)));
-            }
-            let tag = etag.ok_or_else(|| last_error.unwrap_or_else(|| "R2 upload part failed.".into()))?;
-            parts.push(serde_json::json!({"PartNumber": part_number, "ETag": tag}));
-            uploaded += chunk_len as u64;
-            part_number += 1;
-            notify(app, "Uploading HuntSense recording", &format!("Uploaded {}%", (uploaded * 100 / file_size)));
-        }
-        let complete = client.post(format!("{R2_API_URL}/v1/uploads/complete"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&serde_json::json!({"key": object_key, "upload_id": upload_id, "parts": parts}))
-            .send().map_err(|e| format!("Could not complete R2 upload: {e}"))?;
-        if !complete.status().is_success() {
-            let status = complete.status();
-            let body = complete.text().unwrap_or_default();
-            return Err(format!("R2 could not complete the multipart upload ({status}): {body}"));
-        }
-        Ok(())
-    })();
-
-    if let Err(error) = upload_result {
-        let _ = client.post(format!("{R2_API_URL}/v1/uploads/abort"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&serde_json::json!({"key": object_key, "upload_id": upload_id}))
-            .send();
-        return Err(format!("{error}. Your local recording was kept."));
+    notify(app, "Uploading", "Sending compressed recording to HuntSense…");
+    let resp = bucket.put_object(&object_name, &bytes)
+        .map_err(|e| format!("R2 upload failed: {e}"))?;
+    if resp.status_code() != 200 {
+        return Err(format!("R2 rejected upload ({}).", resp.status_code()));
     }
 
-    // Still queue processing via Supabase
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(60 * 5))
-        .build()
-        .map_err(|e| format!("Could not start the job client: {e}"))?;
-
-    let job_url = format!("{SUPABASE_URL}/rest/v1/video_processing_jobs");
-    let job_body = serde_json::json!({
+    // Queue processing
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(30)).build()
+        .map_err(|e| e.to_string())?;
+    let job = serde_json::json!({
         "user_id": user_id,
-        "source_path": object_key,
+        "source_path": object_name,
         "source_title": title,
         "status": "queued"
     });
-    let job_response = client
-        .post(&job_url)
+    let r = client.post(format!("{SUPABASE_URL}/rest/v1/video_processing_jobs"))
         .header("Authorization", format!("Bearer {token}"))
         .header("apikey", SUPABASE_ANON_KEY)
         .header("Content-Type", "application/json")
         .header("Prefer", "return=minimal")
-        .json(&job_body)
+        .json(&job)
         .send()
-        .map_err(|e| format!("Uploaded to R2, but queueing failed: {e}"))?;
-
-    if !job_response.status().is_success() {
-        let status = job_response.status();
-        let body = job_response.text().unwrap_or_default();
-        return Err(format!(
-            "Uploaded to R2, but could not queue processing ({status}): {body}"
-        ));
+        .map_err(|e| format!("Uploaded but queue failed: {e}"))?;
+    if !r.status().is_success() {
+        return Err(format!("Uploaded but queue failed ({}).", r.status()));
     }
 
     let _ = std::fs::remove_file(&upload_path);
-    if let Err(error) = std::fs::remove_file(path) {
-        return Err(format!(
-            "Uploaded to HuntSense, but the local file could not be deleted: {error}"
-        ));
-    }
-
+    let _ = std::fs::remove_file(path);
+    notify(app, "Uploaded to HuntSense", &format!("“{title}” is processing. Local file removed."));
     Ok(title)
 }
 
