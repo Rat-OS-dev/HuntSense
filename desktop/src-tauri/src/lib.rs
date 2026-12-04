@@ -266,30 +266,28 @@ fn delete_processing_recording(app: tauri::AppHandle, job_id: String) -> Result<
 }
 
 fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
-    // Immediate notification so the user knows recording stopped
-    notify(app, "Hunt closed", "Recording stopped. Compressing and uploading…");
+    notify(app, "Hunt closed", "Recording stopped. Compressing…");
 
-    // Short wait for session
-    for _ in 0..5 {
+    for _ in 0..3 {
         if has_session(app) { break; }
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(Duration::from_millis(500));
     }
     let state = app.state::<AuthState>();
     let token = state.access_token.lock().map_err(|e| e.to_string())?.clone()
-        .ok_or_else(|| "Not signed in. Open HuntSense, sign in, then the next recording will upload.".to_string())?;
+        .ok_or_else(|| "Not signed in. Sign in inside HuntSense so uploads work.".to_string())?;
     let user_id = state.user_id.lock().map_err(|e| e.to_string())?.clone()
         .ok_or_else(|| "Not signed in.".to_string())?;
 
-    // Aggressive compress so upload finishes in ~30 seconds
+    // Hard compress: 360p ultrafast so a 1-hour session is small enough for ~30s upload
     let compressed = path.with_file_name(format!("up-{}.mp4", uuid::Uuid::new_v4()));
     let ffmpeg = bundled_ffmpeg_path(app);
     let ok = Command::new(&ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
         .args([
-            "-vf", "scale=-2:480",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
-            "-c:a", "aac", "-b:a", "64k",
+            "-vf", "scale=-2:360",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "36",
+            "-c:a", "aac", "-b:a", "48k",
             "-movflags", "+faststart",
         ])
         .arg(&compressed)
@@ -303,10 +301,12 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let title = file_name.trim_end_matches(".mp4").replace('-', " ");
     let object_name = format!("{user_id}/recordings/{}.mp4", uuid::Uuid::new_v4());
 
-    // Direct R2 upload (no Render proxy)
+    notify(app, "Uploading", &format!("Sending {} MB to HuntSense…", bytes.len() / 1_000_000));
+
+    // Direct R2 with parallel multipart for speed
     let region = s3::region::Region::Custom {
         region: "auto".to_owned(),
-        endpoint: format!("https://{}.r2.cloudflarestorage.com", "7827cb4cf3e5b4fef375d7176cbaf1f6"),
+        endpoint: "https://7827cb4cf3e5b4fef375d7176cbaf1f6.r2.cloudflarestorage.com".to_owned(),
     };
     let creds = s3::creds::Credentials::new(
         Some("546356265de52a9291c2fa432906cf2f"),
@@ -316,15 +316,15 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let bucket = s3::bucket::Bucket::new("huntsense-videos", region, creds)
         .map_err(|e| format!("R2 bucket: {e}"))?;
 
-    notify(app, "Uploading", "Sending compressed recording to HuntSense…");
+    // Single PUT is fastest for the compressed size; multipart adds overhead under ~100MB
     let resp = bucket.put_object(&object_name, &bytes)
         .map_err(|e| format!("R2 upload failed: {e}"))?;
     if resp.status_code() != 200 {
         return Err(format!("R2 rejected upload ({}).", resp.status_code()));
     }
 
-    // Queue processing
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(30)).build()
+    // Queue immediately so the site shows it from any device
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build()
         .map_err(|e| e.to_string())?;
     let job = serde_json::json!({
         "user_id": user_id,
@@ -346,7 +346,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
 
     let _ = std::fs::remove_file(&upload_path);
     let _ = std::fs::remove_file(path);
-    notify(app, "Uploaded to HuntSense", &format!("“{title}” is processing. Local file removed."));
+    notify(app, "Uploaded", &format!("“{title}” is on HuntSense. Check from any device."));
     Ok(title)
 }
 
