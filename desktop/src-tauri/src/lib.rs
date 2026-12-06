@@ -634,13 +634,52 @@ where
 
 
 
-fn watch_game_log(recording_start: Instant, output_dir: &std::path::Path) {
-    let candidates = [
-        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".steam/steam/steamapps/common/Hunt Showdown 1896/USER/Game.log"),
-        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/Steam/steamapps/common/Hunt Showdown 1896/USER/Game.log"),
+fn find_game_log() -> Option<std::path::PathBuf> {
+    // 1. Follow the running Hunt process to its install folder
+    if let Ok(output) = std::process::Command::new("pgrep").arg("-af").arg("HuntGame").output() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if let Some(exe) = line.split_whitespace().nth(1) {
+                let exe_path = std::path::PathBuf::from(exe);
+                if let Some(dir) = exe_path.parent() {
+                    // Walk up looking for USER/Game.log
+                    let mut cur = dir.to_path_buf();
+                    for _ in 0..6 {
+                        let candidate = cur.join("USER").join("Game.log");
+                        if candidate.exists() { return Some(candidate); }
+                        let candidate2 = cur.join("Game.log");
+                        if candidate2.exists() { return Some(candidate2); }
+                        if !cur.pop() { break; }
+                    }
+                }
+            }
+        }
+    }
+    // 2. Common Steam / Proton / Lutris locations
+    let home = std::env::var("HOME").unwrap_or_default();
+    let roots = [
+        format!("{home}/.steam/steam/steamapps/common"),
+        format!("{home}/.local/share/Steam/steamapps/common"),
+        format!("{home}/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/common"),
+        format!("{home}/Games"),
+        format!("{home}/.local/share/lutris/runners"),
     ];
-    let log_path = candidates.into_iter().find(|p| p.exists());
-    let Some(log_path) = log_path else { return };
+    for root in roots {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let c1 = p.join("USER").join("Game.log");
+                if c1.exists() { return Some(c1); }
+                let c2 = p.join("Hunt Showdown 1896").join("USER").join("Game.log");
+                if c2.exists() { return Some(c2); }
+            }
+        }
+    }
+    None
+}
+
+fn watch_game_log(recording_start: Instant, output_dir: &std::path::Path) {
+    let Some(log_path) = find_game_log() else { return };
     let mut last_size = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
     let mut in_match = false;
     loop {
