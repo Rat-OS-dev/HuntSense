@@ -181,10 +181,14 @@ def find_rounds(path):
     rounds=[]
     for i,start in enumerate(starts):
         next_start=starts[i+1] if i+1<len(starts) else duration
-        possible=[e for e in ends if start+120 < e < next_start]
+        possible=[e for e in ends if start+60 < e < next_start]
         end=possible[0] if possible else next_start
         rounds.append((max(0, start-4), min(duration, end+2)))
-    return duration, [(a,b) for a,b in rounds if b-a >= 120]
+    # If no strong start was found, treat the whole recording as one match
+    # so the user still gets a watchable video instead of a 0-second clip
+    if not rounds and duration > 30:
+        rounds.append((0, duration))
+    return duration, [(a,b) for a,b in rounds if b-a >= 30]
 
 
 def compress_source(source,target):
@@ -193,11 +197,10 @@ def compress_source(source,target):
          "-c:a","aac","-b:a","96k","-movflags","+faststart",target])
 
 def encode_segment(source,start,end,target):
-    # The source has already been compressed once; stream-copy segments to avoid
-    # another expensive full encode for every match.
+    # Re-encode so the clip has correct duration even if the cut is not on a keyframe
     run(["ffmpeg","-hide_banner","-loglevel","error","-y","-ss",str(start),"-i",source,
-         "-t",str(end-start),"-map","0","-c","copy","-avoid_negative_ts","make_zero",
-         "-movflags","+faststart",target])
+         "-t",str(max(1.0, end-start)),"-c:v","libx264","-preset","veryfast","-crf","28",
+         "-c:a","aac","-b:a","96k","-movflags","+faststart",target])
 
 def detect_fights(path, model_path):
     from ultralytics import YOLO
