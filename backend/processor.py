@@ -1,6 +1,7 @@
 import os, re, time, json, tempfile, subprocess, logging, shutil
 from pathlib import Path
 import cv2
+import numpy as np
 import pytesseract
 import requests
 import boto3
@@ -103,89 +104,81 @@ def text_at(frame):
     return re.sub(r"[^A-Z0-9 ]"," ",pytesseract.image_to_string(gray).upper())
 
 def find_rounds(path):
-    """Detect match segments for all Hunt: Showdown modes.
+    """Detect match segments by looking for the in-game HUD.
 
-    Start signals (any mode):
-    - Match found / loading into map
-    - Rise Up / Damned Souls intro
-    - Get Ready / Hunt spawn freeze
-    - Mode names (Bounty Hunt, Soul Survivor, Wellspring, Clash)
+    Hunt: Showdown shows a consistent HUD during a match:
+    - Health bars at the bottom
+    - Compass / map info at the top
+    - Weapon / ammo info
 
-    End signals (heading back to lobby only):
-    - Match / Mission Summary
-    - Return to Lobby / Menu
-    - Play Again / Continue
-    - Last Match screen
-
-    Loading in and loading out look similar, so we only treat an end as real
-    after a match has started, and we prefer explicit lobby/summary text.
-    Death screens are ignored (you can be revived).
+    The HUD is absent in the lobby, loading screens, and match summary.
+    We treat the first sustained HUD appearance as match start,
+    and the first sustained HUD disappearance after that as match end.
     """
-    cap=cv2.VideoCapture(path)
-    duration=probe(path)
-    starts=[]
-    ends=[]
-    last_start=-9999
-    last_end=-9999
-    sec=0.0
-
-    # Strong start signals that work across Bounty Hunt, Soul Survivor, and Clash
-    start_phrases = (
-        "MATCH FOUND", "LOADING MAP", "LOADING INTO", "LOADING",
-        "RISE UP", "DAMNED SOULS", "DAMNED", "SOULS",
-        "GET READY", "HUNT", "HUNT!",
-        "BOUNTY HUNT", "SOUL SURVIVOR", "WELLSPRING",
-        "BOUNTY CLASH", "CONTRACT", "ENTERING", "DEPLOYING",
-        "SPAWN", "HUNTERS", "THE HUNT",
-    )
-    # Explicit "you are leaving the match and going back to lobby" signals
-    end_phrases = (
-        "MATCH SUMMARY", "MISSION SUMMARY", "LAST MATCH",
-        "RETURN TO LOBBY", "BACK TO LOBBY", "RETURN TO MENU",
-        "RETURN TO MAIN", "PLAY AGAIN", "CONTINUE TO LOBBY",
-        "MAIN MENU",
-    )
-    # Death-related text we deliberately ignore
-    death_phrases = (
-        "YOU DIED", "DEFEATED", "SPECTATE", "REVIVE",
-        "DEAD", "KILLED", "ELIMINATED", "GAME OVER",
-    )
+    cap = cv2.VideoCapture(path)
+    duration = probe(path)
+    starts = []
+    ends = []
+    in_match = False
+    hud_streak = 0
+    no_hud_streak = 0
+    last_event = -9999
+    sec = 0.0
 
     while sec < duration:
-        cap.set(cv2.CAP_PROP_POS_MSEC, sec*1000)
-        ok,frame=cap.read()
+        cap.set(cv2.CAP_PROP_POS_MSEC, sec * 1000)
+        ok, frame = cap.read()
         if not ok:
             sec += 1
             continue
-        compact=" ".join(text_at(frame).split())
 
-        # Skip death screens entirely
-        if any(p in compact for p in death_phrases):
-            sec += 2
-            continue
+        # Detect HUD: look for the characteristic bottom health-bar region
+        # and top compass area. HUD frames have distinct UI chrome.
+        h, w = frame.shape[:2]
+        # Bottom strip where health bars live
+        bottom = frame[int(h * 0.82):, :]
+        # Top strip where compass lives
+        top = frame[:int(h * 0.08), :]
 
-        # Match start (any strong start phrase)
-        if any(p in compact for p in start_phrases):
-            if sec - last_start > 180:
-                starts.append(sec)
-                last_start = sec
+        # HUD tends to have higher contrast UI elements and specific color ranges
+        bottom_std = float(np.std(bottom))
+        top_std = float(np.std(top))
+        # Also check for the typical dark-red / bone UI colors in the bottom strip
+        bottom_hsv = cv2.cvtColor(bottom, cv2.COLOR_BGR2HSV)
+        red_mask = cv2.inRange(bottom_hsv, (0, 50, 40), (15, 255, 200))
+        red_ratio = float(np.count_nonzero(red_mask)) / max(1, red_mask.size)
 
-        # Match end: only explicit lobby/summary, and only after a match started
-        # This avoids treating the loading-in screen as an end
-        if any(p in compact for p in end_phrases) and starts and sec > starts[-1] + 120 and sec - last_end > 90:
+        # Heuristic: in-match HUD has more structured contrast and some red UI
+        has_hud = (bottom_std > 25 and top_std > 15) or red_ratio > 0.01
+
+        if has_hud:
+            hud_streak += 1
+            no_hud_streak = 0
+        else:
+            no_hud_streak += 1
+            hud_streak = 0
+
+        # Require a few consecutive frames so a brief menu flash does not count
+        if not in_match and hud_streak >= 3 and sec - last_event > 30:
+            starts.append(sec)
+            in_match = True
+            last_event = sec
+        elif in_match and no_hud_streak >= 4 and sec - last_event > 60:
             ends.append(sec)
-            last_end = sec
+            in_match = False
+            last_event = sec
 
-        sec += 2
+        sec += 1
+
     cap.release()
 
-    rounds=[]
-    for i,start in enumerate(starts):
-        next_start=starts[i+1] if i+1<len(starts) else duration
-        possible=[e for e in ends if start+60 < e < next_start]
-        end=possible[0] if possible else next_start
-        rounds.append((max(0, start-4), min(duration, end+2)))
-    return duration, [(a,b) for a,b in rounds if b-a >= 60]
+    rounds = []
+    for i, start in enumerate(starts):
+        next_start = starts[i + 1] if i + 1 < len(starts) else duration
+        possible = [e for e in ends if start + 45 < e < next_start]
+        end = possible[0] if possible else next_start
+        rounds.append((max(0, start - 3), min(duration, end + 2)))
+    return duration, [(a, b) for a, b in rounds if b - a >= 45]
 
 
 def compress_source(source,target):
