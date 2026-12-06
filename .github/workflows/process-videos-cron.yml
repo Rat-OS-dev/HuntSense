@@ -35,19 +35,26 @@ jobs:
           import os, sys
           sys.path.insert(0, "backend")
           os.environ["R2_ACCOUNT_ID"] = "7827cb4cf3e5b4fef375d7176cbaf1f6"
-          os.environ["R2_ACCESS_KEY_ID"] = "4b8ebbc072ab8e21186b2d533c10ec2e"
-          os.environ["R2_SECRET_ACCESS_KEY"] = "1831e0c559c3ffcc24f8fdb2be5bd1683c27258ba62141962e76d4302659ab46"
+          if not os.getenv("R2_ACCESS_KEY_ID"):
+              os.environ["R2_ACCESS_KEY_ID"] = "546356265de52a9291c2fa432906cf2f"
+          if not os.getenv("R2_SECRET_ACCESS_KEY"):
+              os.environ["R2_SECRET_ACCESS_KEY"] = "98009b4c33341aa1ceeee11113c8c5cd86268c44c12a7e27fc0b7f2eafa0560c"
           from processor import supabase, process_job
           if not supabase:
               raise SystemExit("SUPABASE_SERVICE_ROLE_KEY is required")
+          # Debug: show all recent jobs
+          all_jobs = supabase.table("video_processing_jobs").select("id,status").order("created_at", desc=True).limit(5).execute()
+          for j in all_jobs.data or []:
+              print("JOB:", j["id"], j["status"])
           # Check queued first
           result = supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
           if not result.data:
-              # Reset any stuck processing jobs
-              stuck = supabase.table("video_processing_jobs").select("*").eq("status","processing").order("created_at").limit(5).execute()
-              for job in stuck.data or []:
-                  print("Resetting stuck processing job", job["id"])
-                  supabase.table("video_processing_jobs").update({"status":"queued"}).eq("id", job["id"]).execute()
+              # Reset stuck processing or failed jobs
+              for status in ("processing", "failed"):
+                  stuck = supabase.table("video_processing_jobs").select("*").eq("status", status).order("created_at").limit(5).execute()
+                  for job in stuck.data or []:
+                      print("Resetting", status, "job", job["id"])
+                      supabase.table("video_processing_jobs").update({"status":"queued","error_message":None}).eq("id", job["id"]).execute()
               result = supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
           if result.data:
               print("Processing job", result.data[0]["id"])
