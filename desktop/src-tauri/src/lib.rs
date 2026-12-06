@@ -285,8 +285,8 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
         .args([
-            "-vf", "scale=-2:360",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "36",
+            "-vf", "scale=-2:720",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
             "-c:a", "aac", "-b:a", "48k",
             "-movflags", "+faststart",
         ])
