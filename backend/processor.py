@@ -103,6 +103,25 @@ def text_at(frame):
     gray=cv2.threshold(gray,150,255,cv2.THRESH_BINARY)[1]
     return re.sub(r"[^A-Z0-9 ]"," ",pytesseract.image_to_string(gray).upper())
 
+
+def load_markers(source_path):
+    """Load hotkey markers if the desktop app wrote them next to the source."""
+    marker_file = Path(source_path).with_name("match-markers.json")
+    if not marker_file.exists():
+        return []
+    try:
+        data = json.loads(marker_file.read_text())
+        starts = [m["sec"] for m in data if m.get("kind") == "start"]
+        ends = [m["sec"] for m in data if m.get("kind") == "end"]
+        rounds = []
+        for i, s in enumerate(starts):
+            e = ends[i] if i < len(ends) else s + 600
+            if e > s + 30:
+                rounds.append((s, e))
+        return rounds
+    except Exception:
+        return []
+
 def find_rounds(path):
     """Detect match boundaries with multiple independent signals.
 
@@ -303,7 +322,10 @@ def process_job(job):
         supabase.table("video_processing_jobs").update({"duration_seconds":duration}).eq("id",jid).execute()
         compressed=work/"source-compressed.mp4"
         compress_source(str(original),str(compressed))
-        duration,rounds=find_rounds(str(compressed))
+        duration=probe(str(compressed))
+        rounds=load_markers(str(original))
+        if not rounds:
+            duration,rounds=find_rounds(str(compressed))
         if not processing_job_exists(jid):
             log.info("Job %s was deleted during analysis; stopping.", jid)
             return
