@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, System};
 use tauri::{Manager, State, Emitter, Listener};
 use tauri_plugin_notification::NotificationExt;
+use device_query::{DeviceQuery, DeviceState, Keycode};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use sha2::{Sha256, Digest};
@@ -631,6 +632,24 @@ where
         .map_err(|e| format!("Could not open system audio stream: {e}"))
 }
 
+
+fn markers_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("match-markers.json")
+}
+
+fn write_marker(dir: &std::path::Path, kind: &str, sec: f64) {
+    let path = markers_path(dir);
+    let mut markers: Vec<serde_json::Value> = if path.exists() {
+        std::fs::read_to_string(&path).ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
+    markers.push(serde_json::json!({"kind": kind, "sec": sec}));
+    let _ = std::fs::write(&path, serde_json::to_string(&markers).unwrap_or_default());
+}
+
 fn record_game_window(
     app: &tauri::AppHandle,
     pid: Pid,
@@ -832,8 +851,25 @@ fn stream_window_frames(
         .map_err(|e| format!("Could not write video frame: {e}"))?;
     let mut frames: u64 = 1;
 
+    let mut match_start: Option<f64> = None;
+    let device = DeviceState::new();
     while is_pid_running(pid) {
         let loop_started = Instant::now();
+        let keys = device.get_keys();
+        let elapsed = recording_start.elapsed().as_secs_f64();
+        if keys.contains(&Keycode::F9) && match_start.is_none() {
+            match_start = Some(elapsed);
+            write_marker(output_dir, "start", elapsed);
+            notify(app, "Match start marked", "Press F10 when the match ends.");
+        }
+        if keys.contains(&Keycode::F10) {
+            if let Some(s) = match_start {
+                write_marker(output_dir, "end", elapsed);
+                notify(app, "Match end marked", &format!("Clip from {:.0}s to {:.0}s.", s, elapsed));
+                match_start = None;
+            }
+        }
+
         let frame = match window.capture_image() {
             Ok(frame) => frame,
             Err(_) => {
