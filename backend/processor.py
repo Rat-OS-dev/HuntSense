@@ -21,8 +21,8 @@ ai_client=genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # Cloudflare R2
 R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "7827cb4cf3e5b4fef375d7176cbaf1f6")
-R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "546356265de52a9291c2fa432906cf2f")
-R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "98009b4c33341aa1ceeee11113c8c5cd86268c44c12a7e27fc0b7f2eafa0560c")
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "4b8ebbc072ab8e21186b2d533c10ec2e")
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "1831e0c559c3ffcc24f8fdb2be5bd1683c27258ba62141962e76d4302659ab46")
 R2_BUCKET = os.getenv("R2_BUCKET", "huntsense-videos")
 
 def r2_client():
