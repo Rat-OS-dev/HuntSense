@@ -104,23 +104,35 @@ def text_at(frame):
     return re.sub(r"[^A-Z0-9 ]"," ",pytesseract.image_to_string(gray).upper())
 
 
-def load_markers(source_path):
-    """Load hotkey markers if the desktop app wrote them next to the source."""
+def load_markers(source_path, r2_key=None):
+    """Load Game.log markers. Checks local file, then R2 sidecar."""
+    # Local
     marker_file = Path(source_path).with_name("match-markers.json")
-    if not marker_file.exists():
+    data = None
+    if marker_file.exists():
+        try:
+            data = json.loads(marker_file.read_text())
+        except Exception:
+            pass
+    # R2 sidecar: {stem}-markers.json next to the source key
+    if data is None and r2_key:
+        stem = r2_key.rsplit("/", 1)[-1].removesuffix(".mp4")
+        mkey = r2_key.rsplit("/", 1)[0] + f"/{stem}-markers.json"
+        try:
+            obj = r2.get_object(Bucket=R2_BUCKET, Key=mkey)
+            data = json.loads(obj["Body"].read())
+        except Exception:
+            pass
+    if not data:
         return []
-    try:
-        data = json.loads(marker_file.read_text())
-        starts = [m["sec"] for m in data if m.get("kind") == "start"]
-        ends = [m["sec"] for m in data if m.get("kind") == "end"]
-        rounds = []
-        for i, s in enumerate(starts):
-            e = ends[i] if i < len(ends) else s + 600
-            if e > s + 30:
-                rounds.append((s, e))
-        return rounds
-    except Exception:
-        return []
+    starts = [m["sec"] for m in data if m.get("kind") == "start"]
+    ends = [m["sec"] for m in data if m.get("kind") == "end"]
+    rounds = []
+    for i, s in enumerate(starts):
+        e = ends[i] if i < len(ends) else s + 600
+        if e > s + 30:
+            rounds.append((max(0, s - 2), e + 2))
+    return rounds
 
 def find_rounds(path):
     """Detect match boundaries with multiple independent signals.
@@ -323,7 +335,7 @@ def process_job(job):
         compressed=work/"source-compressed.mp4"
         compress_source(str(original),str(compressed))
         duration=probe(str(compressed))
-        rounds=load_markers(str(original))
+        rounds=load_markers(str(original), job.get('source_path'))
         if not rounds:
             duration,rounds=find_rounds(str(compressed))
         if not processing_job_exists(jid):
