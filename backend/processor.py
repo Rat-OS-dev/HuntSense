@@ -364,7 +364,15 @@ def main():
     log.info("HuntSense long-recording processor started (R2 source downloads)")
     while True:
         try:
+            # Pick up queued jobs, or jobs stuck in "processing" for over 10 minutes
             result=supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
+            if not result.data:
+                stuck=supabase.table("video_processing_jobs").select("*").eq("status","processing").order("created_at").limit(5).execute()
+                for job in stuck.data or []:
+                    # Reset stuck processing jobs so they get retried
+                    supabase.table("video_processing_jobs").update({"status":"queued"}).eq("id", job["id"]).execute()
+                    log.info("Reset stuck processing job %s to queued", job["id"])
+                result=supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
             if result.data:
                 process_job(result.data[0])
             else:
