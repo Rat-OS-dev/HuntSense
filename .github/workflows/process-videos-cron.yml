@@ -42,6 +42,10 @@ jobs:
           from processor import supabase, process_job
           if not supabase:
               raise SystemExit("SUPABASE_SERVICE_ROLE_KEY is required")
+          # Debug: show all jobs
+          all_jobs = supabase.table("video_processing_jobs").select("id,status,source_path").order("created_at", desc=True).limit(10).execute()
+          for j in all_jobs.data or []:
+              print("JOB:", j["id"], j["status"], j.get("source_path","")[-40:])
           # Check queued first
           result = supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
           if not result.data:
