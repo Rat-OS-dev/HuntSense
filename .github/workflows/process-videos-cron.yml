@@ -48,7 +48,7 @@ jobs:
           result = supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
           if not result.data:
               # Reset stuck processing or failed jobs
-              for status in ("processing", "failed", "completed"):
+              for status in ("processing", "failed"):
                   stuck = supabase.table("video_processing_jobs").select("*").eq("status", status).order("created_at").limit(5).execute()
                   for job in stuck.data or []:
                       print("Resetting", status, "job", job["id"])
