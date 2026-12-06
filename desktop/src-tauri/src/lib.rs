@@ -315,7 +315,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
 
     notify(app, "Uploading", &format!("Sending {} MB to HuntSense…", bytes.len() / 1_000_000));
 
-    // Direct R2 with parallel multipart for speed
+    // Direct R2 upload
     let region = s3::region::Region::Custom {
         region: "auto".to_owned(),
         endpoint: "https://7827cb4cf3e5b4fef375d7176cbaf1f6.r2.cloudflarestorage.com".to_owned(),
@@ -327,8 +327,6 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     ).map_err(|e| format!("R2 creds: {e}"))?;
     let bucket = s3::bucket::Bucket::new("huntsense-videos", region, creds)
         .map_err(|e| format!("R2 bucket: {e}"))?;
-
-    // Single PUT is fastest for the compressed size; multipart adds overhead under ~100MB
     let resp = bucket.put_object(&object_name, &bytes)
         .map_err(|e| format!("R2 upload failed: {e}"))?;
     if resp.status_code() != 200 {
