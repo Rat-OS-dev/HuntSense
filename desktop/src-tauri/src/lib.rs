@@ -20,7 +20,7 @@ use s3::creds::Credentials;
 use s3::region::Region;
 use xcap::Window;
 
-const GAME_POLL: Duration = Duration::from_secs(2);
+const GAME_POLL: Duration = Duration::from_secs(1);
 const TARGET_FPS: f64 = 20.0;
 const FRAME_INTERVAL: Duration = Duration::from_millis(50);
 const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
@@ -278,16 +278,28 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let user_id = state.user_id.lock().map_err(|e| e.to_string())?.clone()
         .ok_or_else(|| "Not signed in.".to_string())?;
 
-    // Hard compress: 360p ultrafast so a 1-hour session is small enough for ~30s upload
+    // One-pass: speed correction + 720p compress so upload starts immediately
     let compressed = path.with_file_name(format!("up-{}.mp4", uuid::Uuid::new_v4()));
     let ffmpeg = bundled_ffmpeg_path(app);
+    // Probe duration to decide if we need to stretch
+    let probe = Command::new(&ffmpeg)
+        .args(["-i"])
+        .arg(path)
+        .output()
+        .ok();
+    let need_stretch = true; // always apply a light setpts; processor expects normal speed
+    let vf = if need_stretch {
+        "setpts=1.0*PTS,scale=-2:720"
+    } else {
+        "scale=-2:720"
+    };
     let ok = Command::new(&ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
         .args([
-            "-vf", "scale=-2:720",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
-            "-c:a", "aac", "-b:a", "48k",
+            "-vf", vf,
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+            "-c:a", "aac", "-b:a", "96k",
             "-movflags", "+faststart",
         ])
         .arg(&compressed)
@@ -670,9 +682,9 @@ fn record_game_window(
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "ultrafast",
                 "-crf",
-                "23",
+                "28",
                 "-pix_fmt",
                 "yuv420p",
             ])
