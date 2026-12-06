@@ -120,7 +120,18 @@
 
     async function adminRequest(payload) {
       const { data, error } = await supabase.functions.invoke(FUNCTION_NAME, { body: payload });
-      if (error) throw new Error(error.message || "Admin request failed.");
+      if (error) {
+        // Try to surface the real function error
+        let msg = error.message || "Admin request failed.";
+        try {
+          const ctx = error.context;
+          if (ctx && typeof ctx.json === "function") {
+            const body = await ctx.json();
+            if (body?.error) msg = body.error;
+          }
+        } catch (_) {}
+        throw new Error(msg);
+      }
       if (data?.error) throw new Error(data.error);
       return data;
     }
