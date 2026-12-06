@@ -131,11 +131,12 @@ def find_rounds(path):
 
     # Strong start signals that work across Bounty Hunt, Soul Survivor, and Clash
     start_phrases = (
-        "MATCH FOUND", "LOADING MAP", "LOADING INTO",
+        "MATCH FOUND", "LOADING MAP", "LOADING INTO", "LOADING",
         "RISE UP", "DAMNED SOULS", "DAMNED", "SOULS",
-        "GET READY", "HUNT!",
+        "GET READY", "HUNT", "HUNT!",
         "BOUNTY HUNT", "SOUL SURVIVOR", "WELLSPRING",
-        "BOUNTY CLASH", "CONTRACT", "ENTERING",
+        "BOUNTY CLASH", "CONTRACT", "ENTERING", "DEPLOYING",
+        "SPAWN", "HUNTERS", "THE HUNT",
     )
     # Explicit "you are leaving the match and going back to lobby" signals
     end_phrases = (
@@ -154,7 +155,7 @@ def find_rounds(path):
         cap.set(cv2.CAP_PROP_POS_MSEC, sec*1000)
         ok,frame=cap.read()
         if not ok:
-            sec += 2
+            sec += 1
             continue
         compact=" ".join(text_at(frame).split())
 
@@ -184,11 +185,7 @@ def find_rounds(path):
         possible=[e for e in ends if start+60 < e < next_start]
         end=possible[0] if possible else next_start
         rounds.append((max(0, start-4), min(duration, end+2)))
-    # If no strong start was found, treat the whole recording as one match
-    # so the user still gets a watchable video instead of a 0-second clip
-    if not rounds and duration > 30:
-        rounds.append((0, duration))
-    return duration, [(a,b) for a,b in rounds if b-a >= 30]
+    return duration, [(a,b) for a,b in rounds if b-a >= 60]
 
 
 def compress_source(source,target):
