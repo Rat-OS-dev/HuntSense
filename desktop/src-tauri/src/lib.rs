@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, System};
 use tauri::{Manager, State, Emitter, Listener};
 use tauri_plugin_notification::NotificationExt;
-use s3::bucket::Bucket;
-use s3::creds::Credentials;
-use s3::region::Region;
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use sha2::{Sha256, Digest};
+use hex;
 use xcap::Window;
 
 const GAME_POLL: Duration = Duration::from_secs(1);
@@ -315,22 +316,52 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
 
     notify(app, "Uploading", &format!("Sending {} MB to HuntSense…", bytes.len() / 1_000_000));
 
-    // Direct R2 upload
-    let region = s3::region::Region::Custom {
-        region: "auto".to_owned(),
-        endpoint: "https://7827cb4cf3e5b4fef375d7176cbaf1f6.r2.cloudflarestorage.com".to_owned(),
-    };
-    let creds = s3::creds::Credentials::new(
-        Some("546356265de52a9291c2fa432906cf2f"),
-        Some("98009b4c33341aa1ceeee11113c8c5cd86268c44c12a7e27fc0b7f2eafa0560c"),
-        None, None, None,
-    ).map_err(|e| format!("R2 creds: {e}"))?;
-    let bucket = s3::bucket::Bucket::new("huntsense-videos", region, creds)
-        .map_err(|e| format!("R2 bucket: {e}"))?;
-    let resp = bucket.put_object(&object_name, &bytes)
+    // Direct signed R2 PUT (no external s3 crate)
+    let host = "7827cb4cf3e5b4fef375d7176cbaf1f6.r2.cloudflarestorage.com";
+    let url = format!("https://{host}/huntsense-videos/{object_name}");
+    let now = chrono::Utc::now();
+    let date = now.format("%Y%m%d").to_string();
+    let datetime = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let payload_hash = hex::encode(Sha256::digest(&bytes));
+    let canonical = format!(
+        "PUT\n/huntsense-videos/{object_name}\n\nhost:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{datetime}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload_hash}"
+    );
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{datetime}\n{date}/auto/s3/aws4_request\n{}",
+        hex::encode(Sha256::digest(canonical.as_bytes()))
+    );
+    let secret = "98009b4c33341aa1ceeee11113c8c5cd86268c44c12a7e27fc0b7f2eafa0560c";
+    let mut mac = Hmac::<Sha256>::new_from_slice(format!("AWS4{secret}").as_bytes()).unwrap();
+    mac.update(date.as_bytes());
+    let k_date = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_date).unwrap();
+    mac.update(b"auto");
+    let k_region = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_region).unwrap();
+    mac.update(b"s3");
+    let k_service = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_service).unwrap();
+    mac.update(b"aws4_request");
+    let k_signing = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_signing).unwrap();
+    mac.update(string_to_sign.as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    let auth = format!(
+        "AWS4-HMAC-SHA256 Credential=546356265de52a9291c2fa432906cf2f/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
+    );
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(180)).build()
+        .map_err(|e| format!("Upload client: {e}"))?;
+    let resp = client.put(&url)
+        .header("Host", host)
+        .header("x-amz-date", &datetime)
+        .header("x-amz-content-sha256", &payload_hash)
+        .header("Authorization", &auth)
+        .header("Content-Type", "video/mp4")
+        .body(bytes.clone())
+        .send()
         .map_err(|e| format!("R2 upload failed: {e}"))?;
-    if resp.status_code() != 200 {
-        return Err(format!("R2 rejected upload ({}).", resp.status_code()));
+    if !resp.status().is_success() {
+        return Err(format!("R2 rejected upload ({}).", resp.status()));
     }
 
     // Queue immediately so the site shows it from any device
