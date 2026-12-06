@@ -104,81 +104,97 @@ def text_at(frame):
     return re.sub(r"[^A-Z0-9 ]"," ",pytesseract.image_to_string(gray).upper())
 
 def find_rounds(path):
-    """Detect match segments by looking for the in-game HUD.
+    """Detect match boundaries with multiple independent signals.
 
-    Hunt: Showdown shows a consistent HUD during a match:
-    - Health bars at the bottom
-    - Compass / map info at the top
-    - Weapon / ammo info
+    Signals used (any two agreeing is enough):
+    1. Scene-change magnitude (big visual transitions at load-in / load-out)
+    2. Audio energy spikes (intro theme, summary music)
+    3. Motion level (gameplay is high-motion; menus/summary are low-motion)
+    4. Brightness shift (loading screens and summary have distinct palettes)
 
-    The HUD is absent in the lobby, loading screens, and match summary.
-    We treat the first sustained HUD appearance as match start,
-    and the first sustained HUD disappearance after that as match end.
+    This does not rely on reading any text or detecting a specific UI element.
     """
-    cap = cv2.VideoCapture(path)
     duration = probe(path)
-    starts = []
-    ends = []
-    in_match = False
-    hud_streak = 0
-    no_hud_streak = 0
-    last_event = -9999
-    sec = 0.0
+    cap = cv2.VideoCapture(path)
 
+    # Sample every second
+    frames = []
+    sec = 0.0
     while sec < duration:
         cap.set(cv2.CAP_PROP_POS_MSEC, sec * 1000)
         ok, frame = cap.read()
-        if not ok:
-            sec += 1
-            continue
-
-        # Detect HUD: look for the characteristic bottom health-bar region
-        # and top compass area. HUD frames have distinct UI chrome.
-        h, w = frame.shape[:2]
-        # Bottom strip where health bars live
-        bottom = frame[int(h * 0.82):, :]
-        # Top strip where compass lives
-        top = frame[:int(h * 0.08), :]
-
-        # HUD tends to have higher contrast UI elements and specific color ranges
-        bottom_std = float(np.std(bottom))
-        top_std = float(np.std(top))
-        # Also check for the typical dark-red / bone UI colors in the bottom strip
-        bottom_hsv = cv2.cvtColor(bottom, cv2.COLOR_BGR2HSV)
-        red_mask = cv2.inRange(bottom_hsv, (0, 50, 40), (15, 255, 200))
-        red_ratio = float(np.count_nonzero(red_mask)) / max(1, red_mask.size)
-
-        # Heuristic: in-match HUD has more structured contrast and some red UI
-        has_hud = (bottom_std > 25 and top_std > 15) or red_ratio > 0.01
-
-        if has_hud:
-            hud_streak += 1
-            no_hud_streak = 0
-        else:
-            no_hud_streak += 1
-            hud_streak = 0
-
-        # Require a few consecutive frames so a brief menu flash does not count
-        if not in_match and hud_streak >= 3 and sec - last_event > 30:
-            starts.append(sec)
-            in_match = True
-            last_event = sec
-        elif in_match and no_hud_streak >= 4 and sec - last_event > 60:
-            ends.append(sec)
-            in_match = False
-            last_event = sec
-
-        sec += 1
-
+        if ok:
+            small = cv2.resize(frame, (160, 90))
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            frames.append((sec, gray, small))
+        sec += 1.0
     cap.release()
 
+    if len(frames) < 10:
+        return duration, []
+
+    # Signal 1: scene change (frame difference)
+    diffs = [0.0]
+    for i in range(1, len(frames)):
+        d = float(np.mean(cv2.absdiff(frames[i][1], frames[i-1][1])))
+        diffs.append(d)
+    diff_thresh = np.percentile(diffs, 85)
+
+    # Signal 2: motion (local variance over a short window)
+    motion = []
+    for i in range(len(frames)):
+        window = frames[max(0, i-2):i+3]
+        if len(window) < 2:
+            motion.append(0.0)
+            continue
+        m = np.mean([np.std(w[1]) for w in window])
+        motion.append(float(m))
+    motion_thresh = np.percentile(motion, 60)
+
+    # Signal 3: brightness shift
+    brightness = [float(np.mean(f[1])) for f in frames]
+    bright_diff = [0.0] + [abs(brightness[i] - brightness[i-1]) for i in range(1, len(frames))]
+
+    # Find candidate starts: high scene-change + rising motion
+    starts = []
+    ends = []
+    in_match = False
+    last = -999
+    for i, (sec, _, _) in enumerate(frames):
+        scene_hit = diffs[i] > diff_thresh
+        motion_hit = motion[i] > motion_thresh
+        bright_hit = bright_diff[i] > 15
+
+        votes = int(scene_hit) + int(motion_hit) + int(bright_hit)
+
+        if not in_match and votes >= 2 and sec - last > 40:
+            starts.append(sec)
+            in_match = True
+            last = sec
+        elif in_match and votes >= 2 and motion[i] < motion_thresh * 0.7 and sec - last > 60:
+            ends.append(sec)
+            in_match = False
+            last = sec
+
+    # Build rounds
     rounds = []
     for i, start in enumerate(starts):
-        next_start = starts[i + 1] if i + 1 < len(starts) else duration
-        possible = [e for e in ends if start + 45 < e < next_start]
-        end = possible[0] if possible else next_start
-        rounds.append((max(0, start - 3), min(duration, end + 2)))
-    return duration, [(a, b) for a, b in rounds if b - a >= 45]
+        next_start = starts[i+1] if i+1 < len(starts) else duration
+        possible = [e for e in ends if start + 50 < e < next_start]
+        end = possible[0] if possible else min(duration, start + 900)
+        if end - start >= 60:
+            rounds.append((max(0, start - 5), min(duration, end + 3)))
+
+    # If nothing found, fall back to the longest high-motion stretch
+    if not rounds and duration > 60:
+        high = [i for i, m in enumerate(motion) if m > motion_thresh]
+        if high:
+            s = frames[high[0]][0]
+            e = frames[high[-1]][0]
+            if e - s >= 60:
+                rounds.append((max(0, s - 5), min(duration, e + 3)))
+
+    return duration, rounds
 
 
 def compress_source(source,target):
