@@ -633,6 +633,43 @@ where
 }
 
 
+
+fn watch_game_log(recording_start: Instant, output_dir: &std::path::Path) {
+    let candidates = [
+        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".steam/steam/steamapps/common/Hunt Showdown 1896/USER/Game.log"),
+        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/Steam/steamapps/common/Hunt Showdown 1896/USER/Game.log"),
+    ];
+    let log_path = candidates.into_iter().find(|p| p.exists());
+    let Some(log_path) = log_path else { return };
+    let mut last_size = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+    let mut in_match = false;
+    loop {
+        thread::sleep(Duration::from_secs(2));
+        let Ok(meta) = std::fs::metadata(&log_path) else { continue };
+        if meta.len() <= last_size { continue; }
+        if let Ok(content) = std::fs::read_to_string(&log_path) {
+            let new_part = if last_size > 0 && (last_size as usize) < content.len() {
+                &content[last_size as usize..]
+            } else {
+                &content
+            };
+            last_size = meta.len();
+            let elapsed = recording_start.elapsed().as_secs_f64();
+            for line in new_part.lines() {
+                let lower = line.to_lowercase();
+                if lower.contains("cmetamissionbag") && lower.contains("missionstarted") && !in_match {
+                    write_marker(output_dir, "start", elapsed);
+                    in_match = true;
+                }
+                if lower.contains("cmetamissionbag") && lower.contains("contentsdumped") && in_match {
+                    write_marker(output_dir, "end", elapsed);
+                    in_match = false;
+                }
+            }
+        }
+    }
+}
+
 fn markers_path(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join("match-markers.json")
 }
@@ -852,6 +889,9 @@ fn stream_window_frames(
     let mut frames: u64 = 1;
 
     let mut match_start: Option<f64> = None;
+    let rec_start = recording_start;
+    let out_dir = output_dir.to_path_buf();
+    thread::spawn(move || watch_game_log(rec_start, &out_dir));
     let device = DeviceState::new();
     while is_pid_running(pid) {
         let loop_started = Instant::now();
