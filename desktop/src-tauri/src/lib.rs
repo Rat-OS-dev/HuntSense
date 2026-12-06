@@ -365,6 +365,38 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         return Err(format!("R2 rejected upload ({}).", resp.status()));
     }
 
+    // Upload match markers (Game.log timestamps) next to the video
+    if let Some(parent) = path.parent() {
+        let markers_path = parent.join("match-markers.json");
+        if let Ok(mbytes) = std::fs::read(&markers_path) {
+            let stem = object_name.rsplit('/').next().unwrap_or("x").trim_end_matches(".mp4");
+            let mkey = format!("{user_id}/recordings/{stem}-markers.json");
+            let murl = format!("https://{host}/huntsense-videos/{mkey}");
+            let mhash = hex::encode(Sha256::digest(&mbytes));
+            let mcanon = format!(
+                "PUT\n/huntsense-videos/{mkey}\n\nhost:{host}\nx-amz-content-sha256:{mhash}\nx-amz-date:{datetime}\n\nhost;x-amz-content-sha256;x-amz-date\n{mhash}"
+            );
+            let msts = format!(
+                "AWS4-HMAC-SHA256\n{datetime}\n{date}/auto/s3/aws4_request\n{}",
+                hex::encode(Sha256::digest(mcanon.as_bytes()))
+            );
+            let mut mm = Hmac::<Sha256>::new_from_slice(&k_signing).unwrap();
+            mm.update(msts.as_bytes());
+            let msig = hex::encode(mm.finalize().into_bytes());
+            let mauth = format!(
+                "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={msig}"
+            );
+            let _ = client.put(&murl)
+                .header("Host", host)
+                .header("x-amz-date", &datetime)
+                .header("x-amz-content-sha256", &mhash)
+                .header("Authorization", &mauth)
+                .header("Content-Type", "application/json")
+                .body(mbytes)
+                .send();
+        }
+    }
+
     // Queue immediately so the site shows it from any device
     let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build()
         .map_err(|e| e.to_string())?;
