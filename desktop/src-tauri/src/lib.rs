@@ -330,7 +330,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         "AWS4-HMAC-SHA256\n{datetime}\n{date}/auto/s3/aws4_request\n{}",
         hex::encode(Sha256::digest(canonical.as_bytes()))
     );
-    let secret = "1831e0c559c3ffcc24f8fdb2be5bd1683c27258ba62141962e76d4302659ab46";
+    let secret = "8c777985660c6f8288f825ea0fdec179dcf500e8ee1d9923da1ef47b5b69d321";
     let mut mac = Hmac::<Sha256>::new_from_slice(format!("AWS4{secret}").as_bytes()).unwrap();
     mac.update(date.as_bytes());
     let k_date = mac.finalize().into_bytes();
@@ -347,7 +347,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     mac.update(string_to_sign.as_bytes());
     let signature = hex::encode(mac.finalize().into_bytes());
     let auth = format!(
-        "AWS4-HMAC-SHA256 Credential=4b8ebbc072ab8e21186b2d533c10ec2e/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
+        "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
     );
     let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(180)).build()
         .map_err(|e| format!("Upload client: {e}"))?;
