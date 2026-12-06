@@ -103,14 +103,23 @@ def text_at(frame):
     return re.sub(r"[^A-Z0-9 ]"," ",pytesseract.image_to_string(gray).upper())
 
 def find_rounds(path):
-    """Detect match segments inside one continuous recording.
+    """Detect match segments for all Hunt: Showdown modes.
 
-    Start: flexible signals that a match has begun (Rise Up, Hunt, Bounty,
-    Match Found, Loading into map, Contract, etc.). Text changes between
-    updates, so several phrases are accepted.
+    Start signals (any mode):
+    - Match found / loading into map
+    - Rise Up / Damned Souls intro
+    - Get Ready / Hunt spawn freeze
+    - Mode names (Bounty Hunt, Soul Survivor, Wellspring, Clash)
 
-    End: only when returning to the main menu / lobby. Death screens are
-    ignored (you can be revived).
+    End signals (heading back to lobby only):
+    - Match / Mission Summary
+    - Return to Lobby / Menu
+    - Play Again / Continue
+    - Last Match screen
+
+    Loading in and loading out look similar, so we only treat an end as real
+    after a match has started, and we prefer explicit lobby/summary text.
+    Death screens are ignored (you can be revived).
     """
     cap=cv2.VideoCapture(path)
     duration=probe(path)
@@ -120,19 +129,20 @@ def find_rounds(path):
     last_end=-9999
     sec=0.0
 
-    # Flexible match-start signals
+    # Strong start signals that work across Bounty Hunt, Soul Survivor, and Clash
     start_phrases = (
-        "RISE UP", "DAMNED SOULS", "DAMNED", "SOULS",
         "MATCH FOUND", "LOADING MAP", "LOADING INTO",
-        "BOUNTY HUNT", "BOUNTY", "CONTRACT", "ENTERING",
-        "HUNT SHOWDOWN", "THE HUNT", "HUNT",
+        "RISE UP", "DAMNED SOULS", "DAMNED", "SOULS",
+        "GET READY", "HUNT!",
+        "BOUNTY HUNT", "SOUL SURVIVOR", "WELLSPRING",
+        "BOUNTY CLASH", "CONTRACT", "ENTERING",
     )
-    # Explicit main-menu / lobby-return only
+    # Explicit "you are leaving the match and going back to lobby" signals
     end_phrases = (
+        "MATCH SUMMARY", "MISSION SUMMARY", "LAST MATCH",
         "RETURN TO LOBBY", "BACK TO LOBBY", "RETURN TO MENU",
-        "RETURN TO MAIN", "MAIN MENU", "MATCH SUMMARY",
-        "MISSION SUMMARY", "PLAY AGAIN", "CONTINUE TO LOBBY",
-        "LOBBY",
+        "RETURN TO MAIN", "PLAY AGAIN", "CONTINUE TO LOBBY",
+        "MAIN MENU",
     )
     # Death-related text we deliberately ignore
     death_phrases = (
@@ -153,13 +163,14 @@ def find_rounds(path):
             sec += 2
             continue
 
-        # Match start
+        # Match start (any strong start phrase)
         if any(p in compact for p in start_phrases):
             if sec - last_start > 180:
                 starts.append(sec)
                 last_start = sec
 
-        # Match end: main menu / lobby only, after a match has started
+        # Match end: only explicit lobby/summary, and only after a match started
+        # This avoids treating the loading-in screen as an end
         if any(p in compact for p in end_phrases) and starts and sec > starts[-1] + 120 and sec - last_end > 90:
             ends.append(sec)
             last_end = sec
