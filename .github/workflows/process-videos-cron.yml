@@ -31,11 +31,9 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          # Run one pass then exit (processor loops forever otherwise)
           python - <<'PY'
           import os, sys
           sys.path.insert(0, "backend")
-          # Inject fallbacks if secrets are empty
           if not os.getenv("R2_ACCOUNT_ID"):
               os.environ["R2_ACCOUNT_ID"] = "7827cb4cf3e5b4fef375d7176cbaf1f6"
           if not os.getenv("R2_ACCESS_KEY_ID"):
@@ -45,11 +43,19 @@ jobs:
           from processor import supabase, process_job
           if not supabase:
               raise SystemExit("SUPABASE_SERVICE_ROLE_KEY is required")
+          # Check queued first
           result = supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
+          if not result.data:
+              # Reset any stuck processing jobs
+              stuck = supabase.table("video_processing_jobs").select("*").eq("status","processing").order("created_at").limit(5).execute()
+              for job in stuck.data or []:
+                  print("Resetting stuck processing job", job["id"])
+                  supabase.table("video_processing_jobs").update({"status":"queued"}).eq("id", job["id"]).execute()
+              result = supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
           if result.data:
               print("Processing job", result.data[0]["id"])
               process_job(result.data[0])
               print("Done")
           else:
-              print("No queued jobs")
+              print("No queued or stuck jobs")
           PY
