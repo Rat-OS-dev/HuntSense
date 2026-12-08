@@ -52,6 +52,13 @@
     .util-badge{display:inline-block;padding:4px 9px;border-radius:7px;font-size:.76rem;font-weight:700;margin-right:8px}
     .util-hit{background:rgba(131,167,123,.18);color:#a7d39c}
     .util-miss{background:rgba(220,90,75,.16);color:#f0a29a}
+  
+    .consent-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px;padding:8px 12px;background:#111411;border:1px solid rgba(213,173,112,.2);border-radius:10px;font-size:13px;color:#ddd}
+    .consent-bar.collapsed{padding:4px 10px;font-size:12px;color:#999}
+    .consent-bar .consent-text{flex:1}
+    .consent-bar .consent-toggle{background:none;border:0;color:#aaa;cursor:pointer;font-size:14px;padding:2px 6px}
+    .consent-bar input[type=checkbox]{width:16px;height:16px;accent-color:#83a77b;cursor:pointer}
+
   </style>
 </head>
 <body>
@@ -77,7 +84,7 @@
         <button id="video-play" class="video-control-btn" type="button" aria-label="Play" title="Play">▶</button>
         <span id="video-current" class="video-time">0:00</span>
         <input id="video-seek" class="video-range" type="range" min="0" max="1000" value="0" aria-label="Seek video" />
-        <span id="video-duration" class="video-time">0:00</span>
+        <span id="video-duration" class="video-time">Loading…</span>
         <button id="video-fullscreen" class="video-control-btn" type="button" aria-label="Full screen" title="Full screen">⛶</button>
         <div class="video-menu-wrap">
           <button id="video-menu-toggle" class="video-control-btn" type="button" aria-label="More options" aria-expanded="false" title="More options">⋮</button>
@@ -101,6 +108,14 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <div id="consent-bar" class="consent-bar">
+      <span class="consent-text">Allow this video to be used to improve HuntSense</span>
+      <label style="display:flex;align-items:center;gap:6px;margin:0">
+        <input id="consent-check" type="checkbox" />
+      </label>
+      <button id="consent-arrow" class="consent-toggle" type="button" hidden aria-label="Expand">▾</button>
     </div>
 
     <section class="section-card" style="text-align:center;padding:38px 22px">
@@ -342,6 +357,23 @@
     }
 
     loadMatch();
+  
+    const consentBar = document.getElementById("consent-bar");
+    const consentCheck = document.getElementById("consent-check");
+    const consentArrow = document.getElementById("consent-arrow");
+    function updateConsent() {
+      const checked = consentCheck.checked;
+      consentBar.classList.toggle("collapsed", checked);
+      consentArrow.hidden = !checked;
+      consentCheck.parentElement.hidden = checked;
+    }
+    consentCheck.addEventListener("change", updateConsent);
+    consentArrow.addEventListener("click", () => {
+      consentCheck.checked = false;
+      updateConsent();
+    });
+    updateConsent();
+
   </script>
 </body>
 </html>
