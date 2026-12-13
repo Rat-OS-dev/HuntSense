@@ -128,7 +128,7 @@ pub fn run() {
                         continue;
                     }
 
-                    let deadline = Instant::now() + Duration::from_secs(900);
+                    let deadline = Instant::now() + Duration::from_secs(90);
                     let window = loop {
                         if !is_pid_running(game_pid) || Instant::now() >= deadline {
                             break None;
