@@ -860,12 +860,14 @@ fn find_game_log() -> Option<std::path::PathBuf> {
             }
         }
     }
-    // Fallback: common install locations
+    // Fallback: Steam libraries, Proton compatdata, common locations
     let home = std::env::var("HOME").unwrap_or_default();
     let roots = [
         format!("{home}/.steam/steam/steamapps/common"),
         format!("{home}/.local/share/Steam/steamapps/common"),
         format!("{home}/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/common"),
+        format!("{home}/.steam/steam/steamapps/compatdata/594650/pfx/drive_c/Program Files (x86)/Steam/steamapps/common"),
+        format!("{home}/.local/share/Steam/steamapps/compatdata/594650/pfx/drive_c/Program Files (x86)/Steam/steamapps/common"),
         format!("{home}/Games"),
     ];
     for root in roots {
@@ -904,12 +906,23 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
             let elapsed = recording_start.elapsed().as_secs_f64();
             for line in new_part.lines() {
                 let lower = line.to_lowercase();
-                if lower.contains("cmetamissionbag") && lower.contains("missionstarted") && !in_match {
+                // Match start: several possible log signals
+                let start_hit = (lower.contains("missionstarted") || lower.contains("matchstarted")
+                    || lower.contains("roundstarted") || lower.contains("gamestarted"))
+                    && !in_match;
+                // Match end: return to lobby / mission end
+                let end_hit = (lower.contains("contentsdumped") || lower.contains("missionended")
+                    || lower.contains("matchended") || lower.contains("returntolobby")
+                    || lower.contains("backtolobby"))
+                    && in_match;
+                if start_hit {
                     write_marker(output_dir, "start", elapsed);
+                    notify(app, "Match start detected", "Game.log marked the match start.");
                     in_match = true;
                 }
-                if lower.contains("cmetamissionbag") && lower.contains("contentsdumped") && in_match {
+                if end_hit {
                     write_marker(output_dir, "end", elapsed);
+                    notify(app, "Match end detected", "Game.log marked the match end.");
                     in_match = false;
                 }
             }
