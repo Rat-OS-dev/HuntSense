@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     fs::{self, File},
     io::{Read, Write, BufWriter},
