@@ -198,23 +198,24 @@ def find_rounds(path):
 
         votes = int(scene_hit) + int(motion_hit) + int(bright_hit)
 
-        if not in_match and votes >= 2 and sec - last > 40:
+        # Require strong agreement and long gaps — lobby transitions are not matches
+        if not in_match and votes >= 3 and sec - last > 180:
             starts.append(sec)
             in_match = True
             last = sec
-        elif in_match and votes >= 2 and motion[i] < motion_thresh * 0.7 and sec - last > 60:
+        elif in_match and motion[i] < motion_thresh * 0.5 and sec - last > 120:
             ends.append(sec)
             in_match = False
             last = sec
 
-    # Build rounds
+    # Build rounds — minimum 3 minutes, prefer Game.log markers when present
     rounds = []
     for i, start in enumerate(starts):
         next_start = starts[i+1] if i+1 < len(starts) else duration
-        possible = [e for e in ends if start + 50 < e < next_start]
-        end = possible[0] if possible else min(duration, start + 900)
-        if end - start >= 60:
-            rounds.append((max(0, start - 5), min(duration, end + 3)))
+        possible = [e for e in ends if start + 90 < e < next_start]
+        end = possible[0] if possible else min(duration, start + 1200)
+        if end - start >= 180:
+            rounds.append((max(0, start - 2), min(duration, end + 2)))
 
     # If nothing found, fall back to the longest high-motion stretch
     if not rounds and duration > 60:
