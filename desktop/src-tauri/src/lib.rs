@@ -271,7 +271,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     // Refuse empty recordings
     if let Ok(meta) = std::fs::metadata(path) {
         if meta.len() < 50_000 {
-            return Err(format!("Recording is only {} bytes — nothing was captured. The game window may not have been visible.", meta.len()));
+            return Err(format!("Recording is only {} bytes — the game window was not captured. Make sure Hunt is visible (not minimized) and try again.", meta.len()));
         }
     }
     notify(app, "Hunt closed", "Recording stopped. Compressing…");
@@ -463,17 +463,28 @@ fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
         .show();
 }
 
-fn hunt_game_pid() -> Option<Pid> {
+fn hunt_game_pids() -> Vec<Pid> {
     let mut system = System::new_all();
     system.refresh_processes();
-    system.processes().iter().find_map(|(pid, process)| {
+    system.processes().iter().filter_map(|(pid, process)| {
         let name = process.name().to_ascii_lowercase();
         if name == "huntgame.exe" || name == "huntgame" || name.contains("huntgame") {
             Some(*pid)
         } else {
             None
         }
-    })
+    }).collect()
+}
+
+fn hunt_game_pid() -> Option<Pid> {
+    // Prefer a PID that has a visible window
+    let pids = hunt_game_pids();
+    for pid in &pids {
+        if find_game_window(*pid).is_some() {
+            return Some(*pid);
+        }
+    }
+    pids.into_iter().next()
 }
 
 fn is_pid_running(pid: Pid) -> bool {
@@ -983,7 +994,15 @@ fn stream_window_frames(
     let out_dir = output_dir.to_path_buf();
     thread::spawn(move || watch_game_log(rec_start, &out_dir));
     let device = DeviceState::new();
-    while is_pid_running(pid) {
+    let mut active_pid = pid;
+    while is_pid_running(active_pid) || hunt_game_pids().iter().any(|p| is_pid_running(*p)) {
+        if !is_pid_running(active_pid) {
+            if let Some(new_pid) = hunt_game_pid() {
+                active_pid = new_pid;
+            } else {
+                break;
+            }
+        }
         let loop_started = Instant::now();
         let keys = device.get_keys();
         let elapsed = recording_start.elapsed().as_secs_f64();
