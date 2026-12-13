@@ -22,7 +22,7 @@ use sha2::{Sha256, Digest};
 use hex;
 use xcap::Window;
 
-const GAME_POLL: Duration = Duration::from_secs(1);
+const GAME_POLL: Duration = Duration::from_millis(500);
 const TARGET_FPS: f64 = 20.0;
 const FRAME_INTERVAL: Duration = Duration::from_millis(50);
 const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
@@ -297,16 +297,16 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .ok();
     let need_stretch = true; // always apply a light setpts; processor expects normal speed
     let vf = if need_stretch {
-        "setpts=1.0*PTS,scale=-2:720"
+        "setpts=1.0*PTS,scale=-2:540"
     } else {
-        "scale=-2:720"
+        "scale=-2:540"
     };
     let ok = Command::new(&ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
         .args([
             "-vf", vf,
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
             "-c:a", "aac", "-b:a", "96k",
             "-movflags", "+faststart",
         ])
