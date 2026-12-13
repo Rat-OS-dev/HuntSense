@@ -856,8 +856,12 @@ fn find_game_log() -> Option<std::path::PathBuf> {
     None
 }
 
-fn watch_game_log(recording_start: Instant, output_dir: &std::path::Path) {
-    let Some(log_path) = find_game_log() else { return };
+fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: &std::path::Path) {
+    let Some(log_path) = find_game_log() else {
+        notify(app, "Game.log not found", "Match splitting will not work. Check that Hunt is installed and running.");
+        return;
+    };
+    notify(app, "Game.log found", "Match start and end will be detected from the game log.");
     let mut last_size = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
     let mut in_match = false;
     loop {
@@ -1112,7 +1116,8 @@ fn stream_window_frames(
     let mut match_start: Option<f64> = None;
     let rec_start = recording_start;
     let out_dir = output_dir.to_path_buf();
-    thread::spawn(move || watch_game_log(rec_start, &out_dir));
+    let app2 = app.clone();
+    thread::spawn(move || watch_game_log(&app2, rec_start, &out_dir));
     let device = DeviceState::new();
     let mut last_seen = Instant::now();
     while is_pid_running(pid) {
