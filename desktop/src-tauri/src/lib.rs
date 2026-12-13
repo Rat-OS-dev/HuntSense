@@ -813,34 +813,60 @@ where
 
 
 fn find_game_log() -> Option<std::path::PathBuf> {
-    // 1. Follow the running Hunt process to its install folder
-    if let Ok(output) = std::process::Command::new("pgrep").arg("-af").arg("HuntGame").output() {
-        let text = String::from_utf8_lossy(&output.stdout);
-        for line in text.lines() {
-            if let Some(exe) = line.split_whitespace().nth(1) {
-                let exe_path = std::path::PathBuf::from(exe);
-                if let Some(dir) = exe_path.parent() {
-                    // Walk up looking for USER/Game.log
+    // Use the same process detection as the game watcher
+    for pid in hunt_game_pids() {
+        // Linux: read /proc/{pid}/exe
+        #[cfg(target_os = "linux")]
+        {
+            let link = format!("/proc/{}/exe", pid.as_u32());
+            if let Ok(exe) = std::fs::read_link(&link) {
+                if let Some(dir) = exe.parent() {
                     let mut cur = dir.to_path_buf();
-                    for _ in 0..6 {
-                        let candidate = cur.join("USER").join("Game.log");
-                        if candidate.exists() { return Some(candidate); }
-                        let candidate2 = cur.join("Game.log");
-                        if candidate2.exists() { return Some(candidate2); }
+                    for _ in 0..8 {
+                        let c1 = cur.join("USER").join("Game.log");
+                        if c1.exists() { return Some(c1); }
+                        let c2 = cur.join("Game.log");
+                        if c2.exists() { return Some(c2); }
                         if !cur.pop() { break; }
+                    }
+                }
+            }
+            // Also try /proc/{pid}/cwd
+            let cwd_link = format!("/proc/{}/cwd", pid.as_u32());
+            if let Ok(cwd) = std::fs::read_link(&cwd_link) {
+                let mut cur = cwd;
+                for _ in 0..6 {
+                    let c1 = cur.join("USER").join("Game.log");
+                    if c1.exists() { return Some(c1); }
+                    if !cur.pop() { break; }
+                }
+            }
+        }
+        // Windows / fallback: use sysinfo exe path
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut system = System::new();
+            if let Some(proc_) = system.process(pid) {
+                if let Some(exe) = proc_.exe() {
+                    if let Some(dir) = exe.parent() {
+                        let mut cur = dir.to_path_buf();
+                        for _ in 0..8 {
+                            let c1 = cur.join("USER").join("Game.log");
+                            if c1.exists() { return Some(c1); }
+                            if !cur.pop() { break; }
+                        }
                     }
                 }
             }
         }
     }
-    // 2. Common Steam / Proton / Lutris locations
+    // Fallback: common install locations
     let home = std::env::var("HOME").unwrap_or_default();
     let roots = [
         format!("{home}/.steam/steam/steamapps/common"),
         format!("{home}/.local/share/Steam/steamapps/common"),
         format!("{home}/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/common"),
         format!("{home}/Games"),
-        format!("{home}/.local/share/lutris/runners"),
     ];
     for root in roots {
         if let Ok(entries) = std::fs::read_dir(&root) {
