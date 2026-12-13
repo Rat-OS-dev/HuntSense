@@ -337,13 +337,12 @@ def process_job(job):
         compress_source(str(original),str(compressed))
         duration=probe(str(compressed))
         rounds=load_markers(str(original), job.get('source_path'))
-        if not rounds:
-            duration,rounds=find_rounds(str(compressed))
+        # Visual detection removed — only Game.log markers are used
         if not processing_job_exists(jid):
             log.info("Job %s was deleted during analysis; stopping.", jid)
             return
         if not rounds:
-            raise ValueError("No round-start screens were confidently detected. Original recording was kept for review.")
+            raise ValueError("No Game.log markers found. Original recording kept. Make sure the desktop app can read Game.log.")
         created=[]
         for idx,(start,end) in enumerate(rounds,1):
             if not processing_job_exists(jid):
