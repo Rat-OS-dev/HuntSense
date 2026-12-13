@@ -268,6 +268,12 @@ fn delete_processing_recording(app: tauri::AppHandle, job_id: String) -> Result<
 }
 
 fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
+    // Refuse empty recordings
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() < 50_000 {
+            return Err(format!("Recording is only {} bytes — nothing was captured. The game window may not have been visible.", meta.len()));
+        }
+    }
     notify(app, "Hunt closed", "Recording stopped. Compressing…");
 
     for _ in 0..3 {
@@ -799,6 +805,8 @@ fn record_game_window(
         first_frame.as_raw(),
         width,
         height,
+        started,
+        &output_dir,
     )?;
     let elapsed = started.elapsed();
     let status = encoder
@@ -942,6 +950,8 @@ fn stream_window_frames(
     first_pixels: &[u8],
     width: u32,
     height: u32,
+    recording_start: Instant,
+    output_dir: &Path,
 ) -> Result<u64, String> {
     let mut stdin = encoder
         .stdin
