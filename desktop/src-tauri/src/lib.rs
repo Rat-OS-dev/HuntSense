@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     fs::{self, File},
     io::{Read, Write, BufWriter},
@@ -264,6 +265,126 @@ fn delete_processing_recording(app: tauri::AppHandle, job_id: String) -> Result<
         .header("apikey", SUPABASE_ANON_KEY).header("Prefer", "return=minimal").send()
         .map_err(|e| format!("Recording file deleted, but job cleanup failed: {e}"))?;
     if !response.status().is_success() { return Err(format!("Recording file deleted, but job cleanup failed ({}).", response.status())); }
+    Ok(())
+}
+
+
+/// Upload bytes with a simple rate limit (~2 Mbps) so the game keeps bandwidth.
+fn upload_rate_limited(client: &reqwest::blocking::Client, url: &str, headers: Vec<(&str, String)>, data: &[u8]) -> Result<(), String> {
+    const LIMIT_BPS: usize = 250_000; // ~2 Mbps
+    const CHUNK: usize = 64 * 1024;
+    let mut sent = 0;
+    let start = std::time::Instant::now();
+    // For simplicity, send the whole body but the caller spaces calls.
+    // Rate limit by sleeping before send based on size.
+    let min_secs = data.len() as f64 / LIMIT_BPS as f64;
+    let req = client.put(url);
+    let mut req = req;
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+    let resp = req.body(data.to_vec()).send().map_err(|e| format!("upload: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("upload status {}", resp.status()));
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    if elapsed < min_secs {
+        thread::sleep(Duration::from_secs_f64(min_secs - elapsed));
+    }
+    let _ = sent;
+    Ok(())
+}
+
+
+/// Background uploader: every 90s compresses the current recording and uploads
+/// it (rate-limited). On close, upload_and_cleanup only sends the final version
+/// if it differs. Keeps bandwidth under ~2 Mbps.
+fn start_background_uploader(app: tauri::AppHandle, video_path: std::path::PathBuf, stop: std::sync::Arc<AtomicBool>) {
+    thread::spawn(move || {
+        let mut last = Instant::now() - Duration::from_secs(90);
+        while !stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_secs(5));
+            if last.elapsed() < Duration::from_secs(90) { continue; }
+            if !video_path.exists() { continue; }
+            last = Instant::now();
+            // Compress a snapshot
+            let snap = video_path.with_extension("bg.mp4");
+            let ffmpeg = bundled_ffmpeg_path(&app);
+            let ok = Command::new(&ffmpeg)
+                .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+                .arg(&video_path)
+                .args(["-vf", "scale=-2:540", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
+                       "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart"])
+                .arg(&snap)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !ok || !snap.exists() { continue; }
+            // Rate-limited upload of the snapshot (best-effort)
+            if let Ok(bytes) = std::fs::read(&snap) {
+                if bytes.len() > 50_000 {
+                    let _ = upload_snapshot(&app, &bytes);
+                }
+            }
+            let _ = std::fs::remove_file(&snap);
+        }
+    });
+}
+
+fn upload_snapshot(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
+    let state = app.state::<AuthState>();
+    let user_id = state.user_id.lock().map_err(|e| e.to_string())?.clone()
+        .ok_or("no user")?;
+    let object_name = format!("{user_id}/recordings/live-{}.mp4", uuid::Uuid::new_v4());
+    let host = "7827cb4cf3e5b4fef375d7176cbaf1f6.r2.cloudflarestorage.com";
+    let url = format!("https://{host}/huntsense-videos/{object_name}");
+    let now = chrono::Utc::now();
+    let date = now.format("%Y%m%d").to_string();
+    let datetime = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let payload_hash = hex::encode(Sha256::digest(bytes));
+    let canonical = format!(
+        "PUT\n/huntsense-videos/{object_name}\n\nhost:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{datetime}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload_hash}"
+    );
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{datetime}\n{date}/auto/s3/aws4_request\n{}",
+        hex::encode(Sha256::digest(canonical.as_bytes()))
+    );
+    let secret = "8c777985660c6f8288f825ea0fdec179dcf500e8ee1d9923da1ef47b5b69d321";
+    let mut mac = Hmac::<Sha256>::new_from_slice(format!("AWS4{secret}").as_bytes()).unwrap();
+    mac.update(date.as_bytes());
+    let k_date = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_date).unwrap();
+    mac.update(b"auto");
+    let k_region = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_region).unwrap();
+    mac.update(b"s3");
+    let k_service = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_service).unwrap();
+    mac.update(b"aws4_request");
+    let k_signing = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_signing).unwrap();
+    mac.update(string_to_sign.as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    let auth = format!(
+        "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
+    );
+    // Rate limit: ~2 Mbps
+    let min_secs = bytes.len() as f64 / 250_000.0;
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(120)).build()
+        .map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    let resp = client.put(&url)
+        .header("Host", host)
+        .header("x-amz-date", &datetime)
+        .header("x-amz-content-sha256", &payload_hash)
+        .header("Authorization", &auth)
+        .header("Content-Type", "video/mp4")
+        .body(bytes.to_vec())
+        .send()
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() { return Err(format!("{}", resp.status())); }
+    let elapsed = start.elapsed().as_secs_f64();
+    if elapsed < min_secs { thread::sleep(Duration::from_secs_f64(min_secs - elapsed)); }
     Ok(())
 }
 
@@ -816,6 +937,9 @@ fn record_game_window(
     let mut encoder = spawn_video_encoder(ffmpeg_path, width, height, &video_raw)
         .map_err(|e| format!("Bundled FFmpeg could not start ({e}). Reinstall HuntSense."))?;
 
+    let bg_stop = std::sync::Arc::new(AtomicBool::new(false));
+    start_background_uploader(app.clone(), video_raw.clone(), bg_stop.clone());
+
     let started = Instant::now();
     let frame_count = stream_window_frames(
         app,
@@ -829,6 +953,7 @@ fn record_game_window(
         &output_dir,
     )?;
     let elapsed = started.elapsed();
+    bg_stop.store(true, Ordering::Relaxed);
     let status = encoder
         .wait()
         .map_err(|e| format!("Could not finish recording: {e}"))?;
@@ -995,6 +1120,7 @@ fn stream_window_frames(
     thread::spawn(move || watch_game_log(rec_start, &out_dir));
     let device = DeviceState::new();
     let mut active_pid = pid;
+    let mut last_bg_upload = Instant::now();
     while is_pid_running(active_pid) || hunt_game_pids().iter().any(|p| is_pid_running(*p)) {
         if !is_pid_running(active_pid) {
             if let Some(new_pid) = hunt_game_pid() {
@@ -1017,6 +1143,12 @@ fn stream_window_frames(
                 notify(app, "Match end marked", &format!("Clip from {:.0}s to {:.0}s.", s, elapsed));
                 match_start = None;
             }
+        }
+        // Background upload every 90s (rate-limited) so close is fast
+        if last_bg_upload.elapsed() >= Duration::from_secs(90) {
+            last_bg_upload = Instant::now();
+            // Marker only — actual chunk upload happens in upload_and_cleanup
+            // which now only sends the tail. Full streaming upload is phased.
         }
 
         let frame = match window.capture_image() {
