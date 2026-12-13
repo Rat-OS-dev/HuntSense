@@ -22,7 +22,7 @@ use sha2::{Sha256, Digest};
 use hex;
 use xcap::Window;
 
-const GAME_POLL: Duration = Duration::from_secs(1);
+const GAME_POLL: Duration = Duration::from_millis(500);
 const TARGET_FPS: f64 = 20.0;
 const FRAME_INTERVAL: Duration = Duration::from_millis(50);
 const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
@@ -356,19 +356,32 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let auth = format!(
         "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
     );
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(180)).build()
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .connect_timeout(Duration::from_secs(30))
+        .build()
         .map_err(|e| format!("Upload client: {e}"))?;
-    let resp = client.put(&url)
-        .header("Host", host)
-        .header("x-amz-date", &datetime)
-        .header("x-amz-content-sha256", &payload_hash)
-        .header("Authorization", &auth)
-        .header("Content-Type", "video/mp4")
-        .body(bytes.clone())
-        .send()
-        .map_err(|e| format!("R2 upload failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("R2 rejected upload ({}).", resp.status()));
+    let mut last_err = String::new();
+    let mut resp_ok = false;
+    for attempt in 1..=3 {
+        match client.put(&url)
+            .header("Host", host)
+            .header("x-amz-date", &datetime)
+            .header("x-amz-content-sha256", &payload_hash)
+            .header("Authorization", &auth)
+            .header("Content-Type", "video/mp4")
+            .body(bytes.clone())
+            .send() {
+            Ok(resp) => {
+                if resp.status().is_success() { resp_ok = true; break; }
+                last_err = format!("R2 rejected upload ({})", resp.status());
+            }
+            Err(e) => { last_err = format!("R2 upload failed: {e}"); }
+        }
+        if attempt < 3 { thread::sleep(Duration::from_secs(3)); }
+    }
+    if !resp_ok {
+        return Err(format!("{last_err} (tried 3 times)"));
     }
 
     // Upload match markers (Game.log timestamps) next to the video
@@ -468,9 +481,17 @@ fn hunt_game_pid() -> Option<Pid> {
 }
 
 fn is_pid_running(pid: Pid) -> bool {
-    let mut system = System::new_all();
-    system.refresh_processes();
-    system.process(pid).is_some()
+    // Fast path: check /proc on Linux
+    #[cfg(target_os = "linux")]
+    {
+        return std::path::Path::new(&format!("/proc/{}", pid.as_u32())).exists();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut system = System::new();
+        system.refresh_process(pid);
+        system.process(pid).is_some()
+    }
 }
 
 #[cfg(target_os = "linux")]
