@@ -936,9 +936,6 @@ fn record_game_window(
     let mut encoder = spawn_video_encoder(ffmpeg_path, width, height, &video_raw)
         .map_err(|e| format!("Bundled FFmpeg could not start ({e}). Reinstall HuntSense."))?;
 
-    let bg_stop = std::sync::Arc::new(AtomicBool::new(false));
-    start_background_uploader(app.clone(), video_raw.clone(), bg_stop.clone());
-
     let started = Instant::now();
     let frame_count = stream_window_frames(
         app,
@@ -952,7 +949,6 @@ fn record_game_window(
         &output_dir,
     )?;
     let elapsed = started.elapsed();
-    bg_stop.store(true, Ordering::Relaxed);
     let status = encoder
         .wait()
         .map_err(|e| format!("Could not finish recording: {e}"))?;
@@ -1118,16 +1114,9 @@ fn stream_window_frames(
     let out_dir = output_dir.to_path_buf();
     thread::spawn(move || watch_game_log(rec_start, &out_dir));
     let device = DeviceState::new();
-    let mut active_pid = pid;
-    let mut last_bg_upload = Instant::now();
-    while is_pid_running(active_pid) || hunt_game_pids().iter().any(|p| is_pid_running(*p)) {
-        if !is_pid_running(active_pid) {
-            if let Some(new_pid) = hunt_game_pid() {
-                active_pid = new_pid;
-            } else {
-                break;
-            }
-        }
+    let mut last_seen = Instant::now();
+    while is_pid_running(pid) {
+        last_seen = Instant::now();
         let loop_started = Instant::now();
         let keys = device.get_keys();
         let elapsed = recording_start.elapsed().as_secs_f64();
@@ -1143,12 +1132,7 @@ fn stream_window_frames(
                 match_start = None;
             }
         }
-        // Background upload every 90s (rate-limited) so close is fast
-        if last_bg_upload.elapsed() >= Duration::from_secs(90) {
-            last_bg_upload = Instant::now();
-            // Marker only — actual chunk upload happens in upload_and_cleanup
-            // which now only sends the tail. Full streaming upload is phased.
-        }
+
 
         let frame = match window.capture_image() {
             Ok(frame) => frame,
