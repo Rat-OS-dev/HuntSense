@@ -128,7 +128,7 @@ pub fn run() {
                         continue;
                     }
 
-                    let deadline = Instant::now() + Duration::from_secs(90);
+                    let deadline = Instant::now() + Duration::from_secs(900);
                     let window = loop {
                         if !is_pid_running(game_pid) || Instant::now() >= deadline {
                             break None;
@@ -297,16 +297,16 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .ok();
     let need_stretch = true; // always apply a light setpts; processor expects normal speed
     let vf = if need_stretch {
-        "setpts=1.0*PTS,scale=-2:540"
+        "setpts=1.0*PTS,scale=-2:720"
     } else {
-        "scale=-2:540"
+        "scale=-2:720"
     };
     let ok = Command::new(&ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
         .args([
             "-vf", vf,
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
             "-c:a", "aac", "-b:a", "96k",
             "-movflags", "+faststart",
         ])
@@ -356,32 +356,19 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let auth = format!(
         "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
     );
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .connect_timeout(Duration::from_secs(15))
-        .build()
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(180)).build()
         .map_err(|e| format!("Upload client: {e}"))?;
-    let mut last_err = String::new();
-    let mut resp_ok = false;
-    for attempt in 1..=2 {
-        match client.put(&url)
-            .header("Host", host)
-            .header("x-amz-date", &datetime)
-            .header("x-amz-content-sha256", &payload_hash)
-            .header("Authorization", &auth)
-            .header("Content-Type", "video/mp4")
-            .body(bytes.clone())
-            .send() {
-            Ok(resp) => {
-                if resp.status().is_success() { resp_ok = true; break; }
-                last_err = format!("R2 rejected upload ({})", resp.status());
-            }
-            Err(e) => { last_err = format!("R2 upload failed: {e}"); }
-        }
-        if attempt < 2 { thread::sleep(Duration::from_secs(2)); }
-    }
-    if !resp_ok {
-        return Err(last_err);
+    let resp = client.put(&url)
+        .header("Host", host)
+        .header("x-amz-date", &datetime)
+        .header("x-amz-content-sha256", &payload_hash)
+        .header("Authorization", &auth)
+        .header("Content-Type", "video/mp4")
+        .body(bytes.clone())
+        .send()
+        .map_err(|e| format!("R2 upload failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("R2 rejected upload ({}).", resp.status()));
     }
 
     // Upload match markers (Game.log timestamps) next to the video
