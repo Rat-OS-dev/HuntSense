@@ -575,6 +575,25 @@ fn bundled_ffmpeg_path(app: &tauri::AppHandle) -> PathBuf {
 }
 
 fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
+    // Also write to a log file the user can open anytime
+    let dir = app.path().app_log_dir().unwrap_or_else(|_| {
+        std::env::var("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/huntsense")).unwrap_or_else(|_| std::path::PathBuf::from("/tmp"))
+    });
+    {
+        let _ = std::fs::create_dir_all(&dir);
+        let log_path = dir.join("huntsense.log");
+        let line = format!(
+            "[{}] {}: {}\n",
+            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
+            title,
+            body
+        );
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    }
     let _ = app
         .notification()
         .builder()
