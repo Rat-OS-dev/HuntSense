@@ -937,10 +937,9 @@ fn find_game_log() -> Option<std::path::PathBuf> {
 
 fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: &std::path::Path) {
     let Some(log_path) = find_game_log() else {
-        notify(app, "Game.log not found", "Match splitting will not work. Check that Hunt is installed and running.");
+        notify(app, "No Game.log found", "Match splitting will not work. Check that Hunt is installed and running.");
         return;
     };
-    notify(app, "Game.log found", &format!("Reading {}", log_path.display()));
     let mut last_size = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
     let mut in_match = false;
     loop {
