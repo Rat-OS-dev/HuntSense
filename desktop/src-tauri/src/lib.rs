@@ -906,23 +906,24 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
             let elapsed = recording_start.elapsed().as_secs_f64();
             for line in new_part.lines() {
                 let lower = line.to_lowercase();
-                // Match start: several possible log signals
-                let start_hit = (lower.contains("missionstarted") || lower.contains("matchstarted")
-                    || lower.contains("roundstarted") || lower.contains("gamestarted"))
+                // Official GameRulesFSM state machine (all modes)
+                // Start: entering MissionLoop (the actual match)
+                let start_hit = lower.contains("gamerulesfsm")
+                    && lower.contains("missionloop")
+                    && lower.contains("transitioning")
                     && !in_match;
-                // Match end: return to lobby / mission end
-                let end_hit = (lower.contains("contentsdumped") || lower.contains("missionended")
-                    || lower.contains("matchended") || lower.contains("returntolobby")
-                    || lower.contains("backtolobby"))
+                // End: leaving MissionLoop (to Disconnected, summary, lobby, etc.)
+                let end_hit = lower.contains("gamerulesfsm")
+                    && lower.contains("from state #missionloop#")
                     && in_match;
                 if start_hit {
                     write_marker(output_dir, "start", elapsed);
-                    notify(app, "Match start detected", "Game.log marked the match start.");
+                    notify(app, "Match start detected", "Entered MissionLoop.");
                     in_match = true;
                 }
                 if end_hit {
                     write_marker(output_dir, "end", elapsed);
-                    notify(app, "Match end detected", "Game.log marked the match end.");
+                    notify(app, "Match end detected", "Left MissionLoop.");
                     in_match = false;
                 }
             }
