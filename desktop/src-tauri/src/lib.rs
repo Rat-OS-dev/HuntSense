@@ -812,6 +812,24 @@ where
 
 
 
+
+fn find_game_log_recursive(dir: &std::path::Path, depth: u32) -> Option<std::path::PathBuf> {
+    if depth == 0 { return None; }
+    let Ok(entries) = std::fs::read_dir(dir) else { return None; };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && p.file_name().map(|n| n == "Game.log").unwrap_or(false) {
+            return Some(p);
+        }
+        if p.is_dir() && depth > 1 {
+            if let Some(found) = find_game_log_recursive(&p, depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 fn find_game_log() -> Option<std::path::PathBuf> {
     // Use the same process detection as the game watcher
     for pid in hunt_game_pids() {
@@ -860,6 +878,39 @@ fn find_game_log() -> Option<std::path::PathBuf> {
             }
         }
     }
+    // Also search Proton prefixes for the game
+    let home = std::env::var("HOME").unwrap_or_default();
+    let proton_roots = [
+        format!("{home}/.steam/steam/steamapps/compatdata"),
+        format!("{home}/.local/share/Steam/steamapps/compatdata"),
+        format!("{home}/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/compatdata"),
+    ];
+    for root in &proton_roots {
+        let p = std::path::Path::new(root);
+        if !p.exists() { continue; }
+        if let Ok(entries) = std::fs::read_dir(p) {
+            for entry in entries.flatten() {
+                // Hunt appid 594650, but also search all for safety
+                let drive = entry.path().join("pfx/drive_c");
+                if drive.exists() {
+                    // Walk common locations inside the prefix
+                    let candidates = [
+                        drive.join("Program Files (x86)/Steam/steamapps/common/Hunt Showdown 1896/USER/Game.log"),
+                        drive.join("Program Files/Steam/steamapps/common/Hunt Showdown 1896/USER/Game.log"),
+                        drive.join("users/steamuser/AppData/Local/Hunt Showdown 1896/USER/Game.log"),
+                    ];
+                    for c in &candidates {
+                        if c.exists() { return Some(c.clone()); }
+                    }
+                    // Recursive-ish: look for any Game.log under the prefix (limited depth)
+                    if let Some(found) = find_game_log_recursive(&drive, 4) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+
     // Fallback: Steam libraries, Proton compatdata, common locations
     let home = std::env::var("HOME").unwrap_or_default();
     let roots = [
@@ -889,7 +940,7 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
         notify(app, "Game.log not found", "Match splitting will not work. Check that Hunt is installed and running.");
         return;
     };
-    notify(app, "Game.log found", "Match start and end will be detected from the game log.");
+    notify(app, "Game.log found", &format!("Reading {}", log_path.display()));
     let mut last_size = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
     let mut in_match = false;
     loop {
