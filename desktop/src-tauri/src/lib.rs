@@ -140,6 +140,7 @@ pub fn run() {
                     };
 
                     if let Some(window) = window {
+                        diag(&app_handle2, "INFO", &format!("recording start pid={}", game_pid.as_u32()));
                         notify(
                             &app_handle2,
                             "Recording started",
@@ -157,6 +158,8 @@ pub fn run() {
                                     "Recording finished",
                                     "Uploading this session to your HuntSense videos…",
                                 );
+                                diag(&app_handle2, "INFO", &format!("recording finished path={}", path.display()));
+                                let _ = upload_diag_log(&app_handle2);
                                 match upload_and_cleanup(&app_handle2, &path) {
                                     Ok(title) => notify(
                                         &app_handle2,
@@ -391,6 +394,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     // Refuse empty recordings
     if let Ok(meta) = std::fs::metadata(path) {
         if meta.len() < 50_000 {
+            diag(app, "ERROR", &format!("empty recording: {} bytes path={}", meta.len(), path.display()));
             return Err(format!("Recording is only {} bytes — the game window was not captured. Make sure Hunt is visible (not minimized) and try again.", meta.len()));
         }
     }
@@ -441,6 +445,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let title = file_name.trim_end_matches(".mp4").replace('-', " ");
     let object_name = format!("{user_id}/recordings/{}.mp4", uuid::Uuid::new_v4());
 
+    diag(app, "INFO", &format!("upload start size={} path={}", bytes.len(), path.display()));
     notify(app, "Uploading", &format!("Sending {} MB to HuntSense…", bytes.len() / 1_000_000));
 
     // Direct signed R2 PUT (no external s3 crate)
@@ -574,26 +579,94 @@ fn bundled_ffmpeg_path(app: &tauri::AppHandle) -> PathBuf {
     PathBuf::from(executable)
 }
 
-fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
-    // Also write to a log file the user can open anytime
-    let dir = app.path().app_log_dir().unwrap_or_else(|_| {
-        std::env::var("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/huntsense")).unwrap_or_else(|_| std::path::PathBuf::from("/tmp"))
-    });
-    {
-        let _ = std::fs::create_dir_all(&dir);
-        let log_path = dir.join("huntsense.log");
-        let line = format!(
-            "[{}] {}: {}\n",
-            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
-            title,
-            body
-        );
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+fn log_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
+    app.path().app_log_dir().unwrap_or_else(|_| {
+        std::env::var("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(".local/share/huntsense"))
+            .unwrap_or_else(|_| std::path::PathBuf::from("/tmp"))
+    })
+}
+
+/// Private diagnostic log. Mode 600 so only the owner can read it.
+fn diag(app: &tauri::AppHandle, level: &str, msg: &str) {
+    let dir = log_dir(app);
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("diag.log");
+    let line = format!(
+        "[{}] [{}] {}\n",
+        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
+        level,
+        msg
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+        // Restrict to owner-only on Unix
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
     }
+}
+
+
+/// Upload the private diag log to R2 so it can be reviewed for debugging.
+/// Path: diag/{user_id}/latest.log  (private, not public)
+fn upload_diag_log(app: &tauri::AppHandle) {
+    let Some(token) = app.state::<AuthState>().access_token.lock().ok().and_then(|g| g.clone()) else { return };
+    let Some(user_id) = app.state::<AuthState>().user_id.lock().ok().and_then(|g| g.clone()) else { return };
+    let path = log_dir(app).join("diag.log");
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    if bytes.is_empty() { return; }
+    // Keep only last 64KB to avoid huge uploads
+    let slice = if bytes.len() > 65536 { &bytes[bytes.len()-65536..] } else { &bytes[..] };
+
+    let host = "7827cb4cf3e5b4fef375d7176cbaf1f6.r2.cloudflarestorage.com";
+    let key = format!("diag/{user_id}/latest.log");
+    let url = format!("https://{host}/huntsense-videos/{key}");
+    let now = chrono::Utc::now();
+    let date = now.format("%Y%m%d").to_string();
+    let datetime = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let payload_hash = hex::encode(Sha256::digest(slice));
+    let secret = "8c777985660c6f8288f825ea0fdec179dcf500e8ee1d9923da1ef47b5b69d321";
+    let canonical = format!(
+        "PUT\n/huntsense-videos/{key}\n\nhost:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{datetime}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload_hash}"
+    );
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{datetime}\n{date}/auto/s3/aws4_request\n{}",
+        hex::encode(Sha256::digest(canonical.as_bytes()))
+    );
+    let mut mac = Hmac::<Sha256>::new_from_slice(format!("AWS4{secret}").as_bytes()).unwrap();
+    mac.update(date.as_bytes());
+    let k_date = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_date).unwrap();
+    mac.update(b"auto");
+    let k_region = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_region).unwrap();
+    mac.update(b"s3");
+    let k_service = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_service).unwrap();
+    mac.update(b"aws4_request");
+    let k_signing = mac.finalize().into_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&k_signing).unwrap();
+    mac.update(string_to_sign.as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    let auth = format!(
+        "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
+    );
+    let client = reqwest::blocking::Client::new();
+    let _ = client.put(&url)
+        .header("Host", host)
+        .header("x-amz-date", &datetime)
+        .header("x-amz-content-sha256", &payload_hash)
+        .header("Authorization", &auth)
+        .header("Content-Type", "text/plain")
+        .body(slice.to_vec())
+        .send();
+}
+
+fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
+    diag(app, "NOTIFY", &format!("{} | {}", title, body));
     let _ = app
         .notification()
         .builder()
@@ -956,6 +1029,7 @@ fn find_game_log() -> Option<std::path::PathBuf> {
 
 fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: &std::path::Path) {
     let Some(log_path) = find_game_log() else {
+        diag(app, "WARN", "Game.log not found — searched Proton prefixes and Steam libraries");
         notify(app, "No Game.log found", "Match splitting will not work. Check that Hunt is installed and running.");
         return;
     };
@@ -1026,7 +1100,7 @@ fn record_game_window(
 ) -> Result<PathBuf, String> {
     let first_frame = window
         .capture_image()
-        .map_err(|e| format!("Could not capture the Hunt: Showdown window: {e}"))?;
+        .map_err(|e| { diag(app, "ERROR", &format!("capture failed: {e}")); format!("Could not capture the Hunt: Showdown window: {e}") })?;
     let width = first_frame.width() & !1;
     let height = first_frame.height() & !1;
     if width == 0 || height == 0 {
