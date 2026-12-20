@@ -50,6 +50,13 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(AuthState::default())
         .setup(|app| {
+            diag(app.handle(), "INFO", &session_header(app.handle()));
+            let _ = upload_diag_log(app.handle());
+            let handle = app.handle().clone();
+            app.listen("tauri://close-requested", move |_| {
+                diag(&handle, "INFO", "SESSION END | app closing");
+                let _ = upload_diag_log(&handle);
+            });
             if let Ok(path) = session_path(app.handle()) {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if let Ok(saved) = serde_json::from_str::<SessionPayload>(&raw) {
@@ -231,6 +238,7 @@ fn apply_session(app: &tauri::AppHandle, payload: SessionPayload) -> Result<(), 
 
 #[tauri::command]
 fn set_supabase_session(app: tauri::AppHandle, payload: SessionPayload) -> Result<(), String> {
+    diag(&app, "INFO", &format!("session set user={}", payload.user_id));
     apply_session(&app, payload)
 }
 
@@ -592,6 +600,16 @@ fn log_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
 }
 
 /// Private diagnostic log. Mode 600 so only the owner can read it.
+fn session_header(app: &tauri::AppHandle) -> String {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let version = app.package_info().version.to_string();
+    let state = app.state::<AuthState>();
+    let user = state.user_id.lock().map(|g| g.clone().unwrap_or_default()).unwrap_or_default();
+    let bundle = if cfg!(target_os = "linux") { "AppImage" } else { "exe" };
+    format!("SESSION START | os={} arch={} bundle={} version={} user={}", os, arch, bundle, version, user)
+}
+
 fn diag(app: &tauri::AppHandle, level: &str, msg: &str) {
     let dir = log_dir(app);
     let _ = std::fs::create_dir_all(&dir);
