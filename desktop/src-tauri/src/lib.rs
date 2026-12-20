@@ -592,6 +592,22 @@ fn diag(app: &tauri::AppHandle, level: &str, msg: &str) {
     let dir = log_dir(app);
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("diag.log");
+    // Trim entries older than 20 days (once per process, cheap check)
+    static TRIMMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !TRIMMED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            let cutoff = chrono::Utc::now() - chrono::Duration::days(20);
+            let kept: String = content.lines().filter(|line| {
+                if let Some(ts) = line.get(1..20) {
+                    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%d %H:%M:%S") {
+                        return chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc) > cutoff;
+                    }
+                }
+                true
+            }).map(|l| format!("{}\n", l)).collect();
+            let _ = std::fs::write(&path, kept);
+        }
+    }
     let line = format!(
         "[{}] [{}] {}\n",
         chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
@@ -1028,6 +1044,8 @@ fn find_game_log() -> Option<std::path::PathBuf> {
 }
 
 fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: &std::path::Path) {
+    diag(app, "TRACE", "watch_game_log: thread started");
+    diag(app, "TRACE", "watch_game_log: calling find_game_log");
     let Some(log_path) = find_game_log() else {
         diag(app, "WARN", "Game.log not found — searched Proton prefixes and Steam libraries");
         notify(app, "No Game.log found", "Match splitting will not work. Check that Hunt is installed and running.");
@@ -1035,12 +1053,16 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
     };
     diag(app, "INFO", &format!("Game.log found at {}", log_path.display()));
     let mut last_size = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-    diag(app, "INFO", &format!("Game.log initial size {}", last_size));
+    diag(app, "INFO", &format!("Game.log initial size {} bytes", last_size));
     let mut in_match = false;
+    let mut scans = 0u32;
     loop {
         thread::sleep(Duration::from_secs(2));
-        let Ok(meta) = std::fs::metadata(&log_path) else { continue };
+        scans += 1;
+        if scans % 15 == 1 { diag(app, "TRACE", &format!("log scan #{} size_was={}", scans, last_size)); }
+        let Ok(meta) = std::fs::metadata(&log_path) else { diag(app, "WARN", "Game.log disappeared"); continue; };
         if meta.len() <= last_size { continue; }
+        diag(app, "TRACE", &format!("Game.log grew {} -> {}", last_size, meta.len()));
         if let Ok(content) = std::fs::read_to_string(&log_path) {
             let new_part = if last_size > 0 && (last_size as usize) < content.len() {
                 &content[last_size as usize..]
@@ -1057,7 +1079,6 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
                     && lower.contains("missionloop")
                     && lower.contains("transitioning")
                     && !in_match;
-                if start_hit { diag(app, "INFO", &format!("match start marker at {:.1}s", elapsed)); }
                 // End: leaving MissionLoop (to Disconnected, summary, lobby, etc.)
                 let end_hit = lower.contains("gamerulesfsm")
                     && lower.contains("from state #missionloop#")
@@ -1303,6 +1324,7 @@ fn stream_window_frames(
     let rec_start = recording_start;
     let out_dir = output_dir.to_path_buf();
     let app2 = app.clone();
+    diag(&app, "TRACE", "spawning watch_game_log thread");
     thread::spawn(move || watch_game_log(&app2, rec_start, &out_dir));
     let device = DeviceState::new();
     let mut last_seen = Instant::now();
