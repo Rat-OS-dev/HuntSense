@@ -1151,10 +1151,10 @@ fn record_game_window(
     }
 
     let output_dir = recording_dir.join("recordings");
-    std::fs::create_dir_all(&output_dir).ok();
+    std::fs::create_dir_all(&output_dir)
+        .map_err(|e| format!("Could not create recording folder: {e}"))?;
     // Clear old markers so this session starts fresh
     let _ = std::fs::remove_file(output_dir.join("match-markers.json"));
-        .map_err(|e| format!("Could not create recording folder: {e}"))?;
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
