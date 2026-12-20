@@ -7,3 +7,8 @@ commands.allow = ["set_supabase_session"]
 identifier = "allow-hunt-game-running"
 description = "Allows the frontend to check whether Hunt: Showdown is running."
 commands.allow = ["hunt_game_running"]
+
+[[permission]]
+identifier = "allow-delete-processing-recording"
+description = "Allows the frontend to delete a processing recording the user owns."
+commands.allow = ["delete_processing_recording"]
