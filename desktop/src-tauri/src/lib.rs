@@ -1079,13 +1079,15 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
                 }
                 // Official GameRulesFSM state machine (all modes)
                 // Start: entering MissionLoop (the actual match)
-                let start_hit = lower.contains("gamerulesfsm")
-                    && lower.contains("to state #missionloop#")
+                // Real markers from user's Proton Game.log:
+                // Start: "CMetaMissionBag state: MissionStarted"
+                // End:   "CMetaMissionBag state: Empty"
+                let start_hit = lower.contains("cmetamissionbag state: missionstarted")
                     && !in_match;
                 if start_hit { diag(app, "INFO", &format!("MATCH START at {:.1}s: {}", elapsed, line.trim())); }
                 // End: leaving MissionLoop (to Disconnected, summary, lobby, etc.)
-                let end_hit = lower.contains("gamerulesfsm")
-                    && lower.contains("from state #missionloop#");
+                let end_hit = lower.contains("cmetamissionbag state: empty")
+                    && in_match;
                 if end_hit { diag(app, "INFO", &format!("MATCH END at {:.1}s: {}", elapsed, line.trim())); }
                 if start_hit {
                     write_marker(output_dir, "start", elapsed);
