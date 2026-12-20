@@ -105,17 +105,10 @@ def text_at(frame):
 
 
 def load_markers(source_path, r2_key=None):
-    """Load Game.log markers. Checks local file, then R2 sidecar."""
-    # Local
-    marker_file = Path(source_path).with_name("match-markers.json")
+    """Load Game.log markers. Simple start/end pairing only."""
     data = None
-    if marker_file.exists():
-        try:
-            data = json.loads(marker_file.read_text())
-        except Exception:
-            pass
-    # R2 sidecar: {stem}-markers.json next to the source key
-    if data is None and r2_key:
+    # R2 sidecar
+    if r2_key:
         stem = r2_key.rsplit("/", 1)[-1].removesuffix(".mp4")
         mkey = r2_key.rsplit("/", 1)[0] + f"/{stem}-markers.json"
         try:
@@ -125,13 +118,17 @@ def load_markers(source_path, r2_key=None):
             pass
     if not data:
         return []
-    starts = [m["sec"] for m in data if m.get("kind") == "start"]
-    ends = [m["sec"] for m in data if m.get("kind") == "end"]
+    # Pair each start with the next end
+    starts = sorted([m["sec"] for m in data if m.get("kind") == "start"])
+    ends = sorted([m["sec"] for m in data if m.get("kind") == "end"])
     rounds = []
-    for i, s in enumerate(starts):
-        e = ends[i] if i < len(ends) else s + 600
-        if e > s + 30:
-            rounds.append((max(0, s - 2), e + 2))
+    for s in starts:
+        # Find the first end after this start
+        matching_ends = [e for e in ends if e > s + 10]
+        if matching_ends:
+            e = matching_ends[0]
+            ends.remove(e)  # don't reuse
+            rounds.append((max(0, s - 1), e + 1))
     return rounds
 
 def find_rounds(path):
@@ -333,9 +330,7 @@ def process_job(job):
         if duration>MAX_SECONDS+3:
             raise ValueError("Recording exceeds the 10-hour maximum.")
         supabase.table("video_processing_jobs").update({"duration_seconds":duration}).eq("id",jid).execute()
-        compressed=work/"source-compressed.mp4"
-        compress_source(str(original),str(compressed))
-        duration=probe(str(compressed))
+        # Cut directly from original - no re-encode of full file
         rounds=load_markers(str(original), job.get('source_path'))
         # Visual detection removed — only Game.log markers are used
         if not processing_job_exists(jid):
@@ -350,7 +345,7 @@ def process_job(job):
                 discard_created_matches(created)
                 return
             out=work/f"match-{idx:02d}.mp4"
-            encode_segment(str(compressed),start,end,str(out))
+            encode_segment(str(original),start,end,str(out))
             storage=f"{uid}/matches/{jid}/match-{idx:02d}.mp4"
             r2_upload(str(out),storage)
             if not verify_storage_object(storage, str(out)):
