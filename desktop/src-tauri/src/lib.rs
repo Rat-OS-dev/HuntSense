@@ -1073,30 +1073,21 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
             let elapsed = recording_start.elapsed().as_secs_f64();
             for line in new_part.lines() {
                 let lower = line.to_lowercase();
-                // Debug: log any line that looks like a state transition
-                if lower.contains("gamerules") || (lower.contains("mission") && lower.contains("state")) {
-                    diag(app, "DEBUG", &format!("LOG LINE: {}", line.trim().chars().take(200).collect::<String>()));
-                }
-                // Official GameRulesFSM state machine (all modes)
-                // Start: entering MissionLoop (the actual match)
-                // Real markers from user's Proton Game.log:
+                // Real markers from Proton Game.log
                 // Start: "CMetaMissionBag state: MissionStarted"
                 // End:   "CMetaMissionBag state: Empty"
                 let start_hit = lower.contains("cmetamissionbag state: missionstarted")
                     && !in_match;
-                if start_hit { diag(app, "INFO", &format!("MATCH START at {:.1}s: {}", elapsed, line.trim())); }
-                // End: leaving MissionLoop (to Disconnected, summary, lobby, etc.)
                 let end_hit = lower.contains("cmetamissionbag state: empty")
                     && in_match;
-                if end_hit { diag(app, "INFO", &format!("MATCH END at {:.1}s: {}", elapsed, line.trim())); }
                 if start_hit {
                     write_marker(output_dir, "start", elapsed);
-                    notify(app, "Match start detected", "Entered MissionLoop.");
+                    notify(app, "Match start detected", "Mission started.");
                     in_match = true;
                 }
                 if end_hit {
                     write_marker(output_dir, "end", elapsed);
-                    notify(app, "Match end detected", "Left MissionLoop.");
+                    notify(app, "Match end detected", "Returned to lobby.");
                     in_match = false;
                 }
             }
