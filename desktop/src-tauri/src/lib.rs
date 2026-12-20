@@ -1033,7 +1033,9 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
         notify(app, "No Game.log found", "Match splitting will not work. Check that Hunt is installed and running.");
         return;
     };
+    diag(app, "INFO", &format!("Game.log found at {}", log_path.display()));
     let mut last_size = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+    diag(app, "INFO", &format!("Game.log initial size {}", last_size));
     let mut in_match = false;
     loop {
         thread::sleep(Duration::from_secs(2));
@@ -1055,6 +1057,7 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
                     && lower.contains("missionloop")
                     && lower.contains("transitioning")
                     && !in_match;
+                if start_hit { diag(app, "INFO", &format!("match start marker at {:.1}s", elapsed)); }
                 // End: leaving MissionLoop (to Disconnected, summary, lobby, etc.)
                 let end_hit = lower.contains("gamerulesfsm")
                     && lower.contains("from state #missionloop#")
