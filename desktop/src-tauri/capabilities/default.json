@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for HuntSense Desktop",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "remote": {
     "urls": [
       "https://rat-os-dev.github.io/HuntSense",
@@ -17,6 +19,7 @@
     "core:window:default",
     "notification:default",
     "allow-set-supabase-session",
-    "allow-hunt-game-running"
+    "allow-hunt-game-running",
+    "allow-delete-processing-recording"
   ]
 }
