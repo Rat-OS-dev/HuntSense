@@ -168,11 +168,15 @@ pub fn run() {
                                             "“{title}” is in My Videos. The local file was removed to save disk space."
                                         ),
                                     ),
-                                    Err(error) => notify(
-                                        &app_handle2,
-                                        "Upload failed — local file kept",
-                                        &error,
-                                    ),
+                                    Err(error) => {
+                                        diag(&app_handle2, "ERROR", &format!("upload failed: {}", error));
+                                        let _ = upload_diag_log(&app_handle2);
+                                        notify(
+                                            &app_handle2,
+                                            "Upload failed — local file kept",
+                                            &error,
+                                        );
+                                    },
                                 }
                             }
                             Err(error) => notify(
