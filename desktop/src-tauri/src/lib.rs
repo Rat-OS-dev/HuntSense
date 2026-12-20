@@ -1073,6 +1073,10 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
             let elapsed = recording_start.elapsed().as_secs_f64();
             for line in new_part.lines() {
                 let lower = line.to_lowercase();
+                // Debug: log any line that looks like a state transition
+                if lower.contains("gamerules") || (lower.contains("mission") && lower.contains("state")) {
+                    diag(app, "DEBUG", &format!("LOG LINE: {}", line.trim().chars().take(200).collect::<String>()));
+                }
                 // Official GameRulesFSM state machine (all modes)
                 // Start: entering MissionLoop (the actual match)
                 let start_hit = lower.contains("gamerulesfsm")
