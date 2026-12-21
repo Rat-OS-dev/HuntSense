@@ -338,6 +338,12 @@ def process_job(job):
             return
         if not rounds:
             raise ValueError("No Game.log markers found. Original recording kept. Make sure the desktop app can read Game.log.")
+        # Skip if matches already exist for this job
+        existing = supabase.table("match_analyses").select("id").eq("user_id", uid).like("video_path", f"%/{jid}/%").execute().data or []
+        if existing:
+            log.info("Job %s: matches already exist (%s), skipping", jid, len(existing))
+            supabase.table("video_processing_jobs").update({"status":"completed"}).eq("id",jid).execute()
+            return
         created=[]
         for idx,(start,end) in enumerate(rounds,1):
             if not processing_job_exists(jid):
