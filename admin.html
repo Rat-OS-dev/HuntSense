@@ -303,35 +303,32 @@
     }
 
     document.getElementById("save-frame").addEventListener("click", async () => {
-      frameVideo.pause();
-      frameCount.textContent = "Saving…";
-      try {
-        const canvas = document.createElement("canvas");
-        canvas.width = frameVideo.videoWidth || 1920;
-        canvas.height = frameVideo.videoHeight || 1080;
-        canvas.getContext("2d").drawImage(frameVideo, 0, 0);
-        const blob = await new Promise((r, j) => canvas.toBlob(b => b ? r(b) : j("canvas failed"), "image/jpeg", 0.9));
-        const v = frameVideos[frameIndex];
-        const key = "frames/" + v.id + "/" + Date.now() + ".jpg";
-        const { data: user } = await supabase.auth.getUser();
-        const { error } = await supabase.from("yolo_frames").insert({
-          user_id: user.user.id,
-          video_id: v.id,
-          frame_time: frameVideo.currentTime,
-          storage_key: key
-        });
-        if (error) throw new Error(error.message);
+      if (!frameVideo.src || frameVideo.paused === false) frameVideo.pause();
+      const canvas = document.createElement("canvas");
+      canvas.width = frameVideo.videoWidth;
+      canvas.height = frameVideo.videoHeight;
+      canvas.getContext("2d").drawImage(frameVideo, 0, 0);
+      const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", 0.9));
+      const v = frameVideos[frameIndex];
+      const key = "frames/" + v.id + "/" + Date.now() + ".jpg";
+      const { data: user } = await supabase.auth.getUser();
+      const { error } = await supabase.from("yolo_frames").insert({
+        user_id: user.user.id,
+        video_id: v.id,
+        frame_time: frameVideo.currentTime,
+        storage_key: key
+      });
+      if (!error) {
         savedCount++;
-        frameCount.textContent = savedCount + " frames saved";
+        frameCount.textContent = savedCount + " frames saved this session";
         // Upload to Roboflow
         const form = new FormData();
         form.append("file", blob, "frame.jpg");
         form.append("name", key);
-        fetch("https://api.roboflow.com/dataset/huntsense-v1/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
-          method: "POST", body: form
+        await fetch("https://api.roboflow.com/dataset/huntsense-v1/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
+          method: "POST",
+          body: form
         }).catch(() => {});
-      } catch (e) {
-        frameCount.textContent = "Error: " + e.message;
       }
     });
 
