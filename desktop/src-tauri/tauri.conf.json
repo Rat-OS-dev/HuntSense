@@ -20,7 +20,8 @@
         "minWidth": 900,
         "minHeight": 620,
         "url": "https://rat-os-dev.github.io/HuntSense/",
-        "userAgent": "HuntSenseDesktop/0.1.2"
+        "userAgent": "HuntSenseDesktop/0.1.2",
+        "additionalBrowserArgs": "--disable-gpu --disable-software-rasterizer"
       }
     ],
     "security": {
