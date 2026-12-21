@@ -280,7 +280,7 @@
         return;
       }
       const v = frameVideos[frameIndex];
-      if (videoLoading) { videoLoading.style.display = "flex"; videoLoading.textContent = "Loading…"; }
+      
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (!session?.access_token) throw new Error("Not signed in");
@@ -293,7 +293,7 @@
         const result = await resp.json();
         frameVideo.src = result.url;
       } catch (e) {
-        if (videoLoading) videoLoading.textContent = "Error: " + e.message;
+        
         frameVideo.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + v.video_path;
       }
       frameWrap.style.display = "block";
