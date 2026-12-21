@@ -50,6 +50,26 @@
         <div style="padding:18px;color:var(--muted)">Enter at least two characters of an email address to search.</div>
       </div>
     </section>
+    <section class="admin-card" style="margin-top:24px" aria-labelledby="frames-heading">
+      <p class="eyebrow">YOLO TRAINING</p>
+      <h2 id="frames-heading" style="margin:6px 0">Frame Selector</h2>
+      <p class="admin-note">Review consented videos and save frames for labeling. Frames are stored and can be sent to Roboflow.</p>
+      <div id="frame-selector" style="margin-top:16px">
+        <p id="frame-status" style="color:var(--muted)">Loading videos…</p>
+        <div id="frame-player-wrap" style="display:none">
+          <video id="frame-video" controls style="width:100%;max-height:50vh;background:#000;border-radius:12px"></video>
+          <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
+            <button id="save-frame" type="button">Save frame</button>
+            <button id="next-video" type="button" class="secondary">Next video</button>
+            <span id="frame-count" style="color:#aaa;align-self:center;font-size:.85rem"></span>
+          </div>
+        </div>
+        <div id="no-videos" style="display:none;padding:20px;text-align:center;color:var(--muted)">
+          <p>No more consented videos to review.</p>
+          <p style="font-size:.85rem">Check the consent box on video pages to add more.</p>
+        </div>
+      </div>
+    </section>
       </div>
     </main>
   </div>
@@ -224,7 +244,84 @@
     });
 
     if (await verifyAdmin()) {
+      loadFrameVideos();
     }
+
+    // Frame selector
+    let frameVideos = [];
+    let frameIndex = 0;
+    let savedCount = 0;
+    const frameVideo = document.getElementById("frame-video");
+    const frameStatus = document.getElementById("frame-status");
+    const frameWrap = document.getElementById("frame-player-wrap");
+    const noVideos = document.getElementById("no-videos");
+    const frameCount = document.getElementById("frame-count");
+
+    async function loadFrameVideos() {
+      const { data } = await supabase.from("match_analyses")
+        .select("id,video_path,video_title")
+        .eq("consent_training", true)
+        .order("created_at", { ascending: false });
+      frameVideos = data || [];
+      if (!frameVideos.length) {
+        frameStatus.textContent = "";
+        noVideos.style.display = "block";
+        return;
+      }
+      frameStatus.textContent = frameVideos.length + " consented videos";
+      showFrameVideo();
+    }
+
+    function showFrameVideo() {
+      if (frameIndex >= frameVideos.length) {
+        frameWrap.style.display = "none";
+        noVideos.style.display = "block";
+        frameStatus.textContent = "All videos reviewed.";
+        return;
+      }
+      const v = frameVideos[frameIndex];
+      frameVideo.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + v.video_path;
+      frameWrap.style.display = "block";
+      noVideos.style.display = "none";
+      frameStatus.textContent = (frameIndex + 1) + " / " + frameVideos.length + " — " + (v.video_title || "Untitled");
+      frameCount.textContent = savedCount + " frames saved this session";
+    }
+
+    document.getElementById("save-frame").addEventListener("click", async () => {
+      if (!frameVideo.src || frameVideo.paused === false) frameVideo.pause();
+      const canvas = document.createElement("canvas");
+      canvas.width = frameVideo.videoWidth;
+      canvas.height = frameVideo.videoHeight;
+      canvas.getContext("2d").drawImage(frameVideo, 0, 0);
+      const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", 0.9));
+      const v = frameVideos[frameIndex];
+      const key = "frames/" + v.id + "/" + Date.now() + ".jpg";
+      // Upload to R2 via the existing API or store reference
+      const { data: user } = await supabase.auth.getUser();
+      const { error } = await supabase.from("yolo_frames").insert({
+        user_id: user.user.id,
+        video_id: v.id,
+        frame_time: frameVideo.currentTime,
+        storage_key: key
+      });
+      if (!error) {
+        savedCount++;
+        frameCount.textContent = savedCount + " frames saved this session";
+        // Upload the actual image
+        const form = new FormData();
+        form.append("file", blob, "frame.jpg");
+        form.append("key", key);
+        await fetch("https://huntsense-r2-api.onrender.com/upload-frame", {
+          method: "POST",
+          body: form
+        }).catch(() => {});
+      }
+    });
+
+    document.getElementById("next-video").addEventListener("click", () => {
+      frameIndex++;
+      showFrameVideo();
+    });
   </script>
 </body>
 </html>
