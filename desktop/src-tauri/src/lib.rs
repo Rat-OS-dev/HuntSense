@@ -406,6 +406,35 @@ fn upload_snapshot(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+
+fn cut_matches_local(app: &tauri::AppHandle, video_path: &Path, markers_path: &Path) -> Result<Vec<PathBuf>, String> {
+    let markers_str = std::fs::read_to_string(markers_path).map_err(|e| e.to_string())?;
+    let markers: Vec<serde_json::Value> = serde_json::from_str(&markers_str).unwrap_or_default();
+    let mut starts: Vec<f64> = markers.iter().filter(|m| m["kind"] == "start").filter_map(|m| m["sec"].as_f64()).collect();
+    let mut ends: Vec<f64> = markers.iter().filter(|m| m["kind"] == "end").filter_map(|m| m["sec"].as_f64()).collect();
+    starts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ends.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    if starts.is_empty() { return Ok(vec![]); }
+    let ffmpeg = bundled_ffmpeg_path(app);
+    let parent = video_path.parent().unwrap_or(Path::new("."));
+    let mut outputs = vec![];
+    for (i, &start) in starts.iter().enumerate() {
+        let end = ends.iter().find(|&&e| e > start + 10.0).copied().unwrap_or(start + 600.0);
+        let out = parent.join(format!("match-{:02}.mp4", i + 1));
+        let status = Command::new(&ffmpeg)
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-ss", &format!("{:.2}", start - 1.0), "-i"])
+            .arg(video_path)
+            .args(["-t", &format!("{:.2}", end - start + 2.0), "-c", "copy", "-movflags", "+faststart"])
+            .arg(&out)
+            .status()
+            .map_err(|e| e.to_string())?;
+        if status.success() && out.exists() {
+            outputs.push(out);
+        }
+    }
+    Ok(outputs)
+}
+
 fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
     // Refuse empty recordings
     if let Ok(meta) = std::fs::metadata(path) {
@@ -414,7 +443,17 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
             return Err(format!("Recording is only {} bytes — the game window was not captured. Make sure Hunt is visible (not minimized) and try again.", meta.len()));
         }
     }
-    notify(app, "Hunt closed", "Recording stopped. Compressing…");
+    notify(app, "Hunt closed", "Recording stopped. Cutting matches…");
+    // Cut matches locally before upload
+    let markers_file = path.parent().unwrap_or(Path::new(".")).join("match-markers.json");
+    let local_matches = if markers_file.exists() {
+        cut_matches_local(app, path, &markers_file).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    if !local_matches.is_empty() {
+        diag(app, "INFO", &format!("cut {} matches locally", local_matches.len()));
+    }
 
     for _ in 0..3 {
         if has_session(app) { break; }
