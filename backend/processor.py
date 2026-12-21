@@ -228,7 +228,7 @@ def find_rounds(path):
 
 def compress_source(source,target):
     run(["ffmpeg","-hide_banner","-loglevel","error","-y","-i",source,
-         "-vf","scale=-2:720","-c:v","libx264","-preset","ultrafast","-crf","24",
+         "-vf","scale=-2:1080","-c:v","libx264","-preset","ultrafast","-crf","24",
          "-c:a","aac","-b:a","96k","-movflags","+faststart",target])
 
 def encode_segment(source,start,end,target):
