@@ -51,7 +51,25 @@
       </div>
     </section>
       </div>
-    </main>
+        <section class="admin-card" style="margin-top:24px">
+      <h2>YOLO Labeling (V1)</h2>
+      <p>Label frames. Classes: enemy, downed_enemy, teammate, downed_teammate, zombie.</p>
+      <button id="extract-frames" type="button">Extract frame from latest video</button>
+      <a href="https://app.roboflow.com" target="_blank" style="margin-left:10px;padding:12px 16px;border-radius:10px;background:#383d35;color:#eee;text-decoration:none">Open Roboflow</a>
+      <div id="frame-viewer" style="display:none;margin-top:16px">
+        <canvas id="label-canvas" style="max-width:100%;border:1px solid #333;cursor:crosshair"></canvas>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="label-class" data-class="enemy" type="button">enemy</button>
+          <button class="label-class" data-class="downed_enemy" type="button">downed_enemy</button>
+          <button class="label-class" data-class="teammate" type="button">teammate</button>
+          <button class="label-class" data-class="downed_teammate" type="button">downed_teammate</button>
+          <button class="label-class" data-class="zombie" type="button">zombie</button>
+          <button id="save-labels" type="button">Save labels</button>
+        </div>
+        <p id="label-status" style="color:#aaa;font-size:.85rem;margin-top:8px"></p>
+      </div>
+    </section>
+  </main>
   </div>
 
   <div id="edit-modal" class="title-modal" hidden>
@@ -224,6 +242,61 @@
     });
 
     if (await verifyAdmin()) {
+    }
+
+    // YOLO Labeling
+    let boxes = [], selectedClass = "enemy", currentFrame = null;
+    const canvas = document.getElementById("label-canvas");
+    if (canvas) {
+      const ctx = canvas.getContext("2d");
+      document.querySelectorAll(".label-class").forEach(btn => {
+        btn.addEventListener("click", () => { selectedClass = btn.dataset.class; });
+      });
+      $("extract-frames").addEventListener("click", async () => {
+        $("label-status").textContent = "Loading…";
+        const user = (await supabase.auth.getUser()).data.user;
+        const { data } = await supabase.from("match_analyses").select("id,video_path,video_title").eq("user_id", user.id).order("created_at", {ascending:false}).limit(1);
+        if (!data?.length) { $("label-status").textContent = "No videos."; return; }
+        const vid = document.createElement("video");
+        vid.crossOrigin = "anonymous";
+        vid.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + data[0].video_path;
+        vid.onloadedmetadata = () => vid.currentTime = vid.duration / 2;
+        vid.onseeked = () => {
+          canvas.width = vid.videoWidth; canvas.height = vid.videoHeight;
+          ctx.drawImage(vid, 0, 0);
+          currentFrame = { video_id: data[0].id, time: vid.currentTime };
+          boxes = [];
+          $("frame-viewer").style.display = "block";
+          $("label-status").textContent = "Draw boxes. Class: " + selectedClass;
+        };
+      });
+      let drawing = false, sx, sy;
+      canvas.onmousedown = (e) => {
+        const r = canvas.getBoundingClientRect();
+        sx = (e.clientX - r.left) * (canvas.width / r.width);
+        sy = (e.clientY - r.top) * (canvas.height / r.height);
+        drawing = true;
+      };
+      canvas.onmouseup = (e) => {
+        if (!drawing) return;
+        drawing = false;
+        const r = canvas.getBoundingClientRect();
+        const ex = (e.clientX - r.left) * (canvas.width / r.width);
+        const ey = (e.clientY - r.top) * (canvas.height / r.height);
+        boxes.push({ class: selectedClass, x: Math.min(sx,ex), y: Math.min(sy,ey), w: Math.abs(ex-sx), h: Math.abs(ey-sy) });
+        ctx.strokeStyle = selectedClass.includes("enemy") ? "#f44" : selectedClass.includes("teammate") ? "#4f4" : "#ff4";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(boxes.at(-1).x, boxes.at(-1).y, boxes.at(-1).w, boxes.at(-1).h);
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.font = "14px sans-serif";
+        ctx.fillText(selectedClass, boxes.at(-1).x, boxes.at(-1).y - 4);
+      };
+      $("save-labels").onclick = async () => {
+        if (!boxes.length) { $("label-status").textContent = "No boxes."; return; }
+        const user = (await supabase.auth.getUser()).data.user;
+        const { error } = await supabase.from("yolo_labels").insert({ user_id: user.id, video_id: currentFrame.video_id, frame_time: currentFrame.time, boxes });
+        $("label-status").textContent = error ? error.message : "Saved " + boxes.length + " boxes.";
+      };
     }
   </script>
 </body>
