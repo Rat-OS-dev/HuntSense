@@ -327,7 +327,7 @@ fn start_background_uploader(app: tauri::AppHandle, video_path: std::path::PathB
             let ok = Command::new(&ffmpeg)
                 .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
                 .arg(&video_path)
-                .args(["-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                .args(["-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
                        "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart"])
                 .arg(&snap)
                 .status()
@@ -442,7 +442,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .arg(path)
         .args([
             "-vf", vf,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
             "-c:a", "aac", "-b:a", "96k",
             "-movflags", "+faststart",
         ])
@@ -1100,8 +1100,15 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
                 // End:   "CMetaMissionBag state: Empty"
                 let start_hit = lower.contains("cmetamissionbag state: missionstarted")
                     && !in_match;
-                let end_hit = lower.contains("cmetamissionbag state: empty")
-                    && in_match;
+                // End when returning to lobby (not when game closes)
+                let end_hit = in_match && (
+                    lower.contains("cmetamissionbag state: empty") ||
+                    lower.contains("missioncomplete") ||
+                    lower.contains("extraction") ||
+                    lower.contains("returned to lobby") ||
+                    lower.contains("postmatch") ||
+                    lower.contains("summary")
+                );
                 if start_hit {
                     write_marker(output_dir, "start", elapsed);
                     notify(app, "Match start detected", "Mission started.");
