@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Settings · HuntSense</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    .settings-wrap{width:min(100% - 40px,600px);margin:0 auto;padding:38px 0 72px}
+    .settings-card{padding:24px;border:1px solid rgba(213,173,112,.25);border-radius:18px;background:linear-gradient(145deg,#1b1f1a,#131613)}
+    .setting-row{display:flex;align-items:center;justify-content:space-between;padding:14px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+    .setting-row:last-child{border-bottom:0}
+    .setting-row label{color:#ead8b8;font-size:.95rem}
+    .setting-row input[type=checkbox]{width:18px;height:18px;accent-color:#83a77b}
+  </style>
+</head>
+<body class="app-page">
+  <div class="app-shell">
+    <aside class="app-sidebar">
+      <a class="sidebar-brand" href="index.html">HuntSense</a>
+      <nav class="sidebar-nav">
+        <a class="sidebar-link" href="index.html"><span class="nav-dot"></span>My Videos</a>
+        <a class="sidebar-link" href="analysis.html"><span class="nav-dot"></span>Analysis</a>
+      </nav>
+      <a class="sidebar-account" href="settings.html"><span>Settings</span><span>↗</span></a>
+      <a class="sidebar-account" href="account.html"><span>Account</span><span>↗</span></a>
+    </aside>
+    <main class="app-main">
+      <div class="settings-wrap">
+        <p class="eyebrow">DESKTOP APP</p>
+        <h1>Notification Settings</h1>
+        <section class="settings-card">
+          <div class="setting-row">
+            <label for="notify-hunt-start">Hunt started</label>
+            <input id="notify-hunt-start" type="checkbox" checked>
+          </div>
+          <div class="setting-row">
+            <label for="notify-hunt-end">Hunt closed</label>
+            <input id="notify-hunt-end" type="checkbox" checked>
+          </div>
+          <div class="setting-row">
+            <label for="notify-match-start">Match started</label>
+            <input id="notify-match-start" type="checkbox" checked>
+          </div>
+          <div class="setting-row">
+            <label for="notify-upload">Upload complete</label>
+            <input id="notify-upload" type="checkbox" checked>
+          </div>
+        </section>
+        <p style="color:var(--muted);font-size:.85rem;margin-top:16px">Changes save automatically.</p>
+      </div>
+    </main>
+  </div>
+  <script type="module">
+    import { supabase } from "./supabase.js";
+    const KEY = "huntsense-notify-settings";
+    const defaults = { huntStart: true, huntEnd: true, matchStart: true, upload: true };
+    const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
+    const settings = { ...defaults, ...saved };
+    const ids = { huntStart: "notify-hunt-start", huntEnd: "notify-hunt-end", matchStart: "notify-match-start", upload: "notify-upload" };
+    for (const [key, id] of Object.entries(ids)) {
+      const el = document.getElementById(id);
+      el.checked = settings[key];
+      el.addEventListener("change", () => {
+        settings[key] = el.checked;
+        localStorage.setItem(KEY, JSON.stringify(settings));
+      });
+    }
+    // Redirect if not desktop
+    if (!/HuntSenseDesktop/i.test(navigator.userAgent || "")) {
+      window.location.replace("index.html");
+    }
+  </script>
+</body>
+</html>
