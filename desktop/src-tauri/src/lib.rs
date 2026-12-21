@@ -55,6 +55,16 @@ pub fn run() {
             // Enable autostart
             use tauri_plugin_autostart::ManagerExt;
             let _ = app.autolaunch().enable();
+            #[cfg(target_os = "linux")]
+            {
+                if let Ok(exe) = std::env::current_exe() {
+                    let home = std::env::var("HOME").unwrap_or_default();
+                    let autostart_dir = std::path::PathBuf::from(home).join(".config/autostart");
+                    let _ = std::fs::create_dir_all(&autostart_dir);
+                    let desktop = format!("[Desktop Entry]\nType=Application\nName=HuntSense\nExec={} --minimized\nX-GNOME-Autostart-enabled=true\n", exe.display());
+                    let _ = std::fs::write(autostart_dir.join("huntsense.desktop"), desktop);
+                }
+            }
             let _ = upload_diag_log(app.handle());
             let handle = app.handle().clone();
             app.listen("tauri://close-requested", move |_| {
