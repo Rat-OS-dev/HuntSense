@@ -232,10 +232,9 @@ def compress_source(source,target):
          "-c:a","aac","-b:a","96k","-movflags","+faststart",target])
 
 def encode_segment(source,start,end,target):
-    # Re-encode so the clip has correct duration even if the cut is not on a keyframe
+    # Stream copy - just cut, no re-encode. Nearly instant.
     run(["ffmpeg","-hide_banner","-loglevel","error","-y","-ss",str(start),"-i",source,
-         "-t",str(max(1.0, end-start)),"-c:v","libx264","-preset","ultrafast","-crf","24",
-         "-c:a","aac","-b:a","96k","-movflags","+faststart",target])
+         "-t",str(max(1.0, end-start)),"-c","copy","-movflags","+faststart",target])
 
 def detect_fights(path, model_path):
     from ultralytics import YOLO
