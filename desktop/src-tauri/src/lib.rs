@@ -100,9 +100,11 @@ pub fn run() {
                 }
             });
 
-            // Method 3: Poll webview localStorage via eval (completely different from both)
+            // Session poll disabled - was causing freezes
             let app_handle_poll = app.handle().clone();
             thread::spawn(move || {
+                loop { thread::sleep(Duration::from_secs(3600)); } // disabled
+                /*
                 let mut poll_count = 0u32;
                 loop {
                     poll_count += 1;
