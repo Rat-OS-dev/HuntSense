@@ -328,7 +328,7 @@
         const form = new FormData();
         form.append("file", blob, "frame.jpg");
         form.append("name", key);
-        await fetch("https://api.roboflow.com/dataset/huntsense-v1/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
+        await fetch("https://api.roboflow.com/dataset/huntsense-v1-er0ah/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
           method: "POST",
           body: form
         }).catch(() => {});
