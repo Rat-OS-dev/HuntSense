@@ -42,7 +42,7 @@
         <a class="sidebar-link" href="analysis.html"><span class="nav-dot"></span>Analysis</a>
         <a id="admin-nav-link" class="sidebar-link" href="admin.html" hidden><span class="nav-dot"></span>Admin</a>
       </nav>
-      <a id="settings-nav-link" class="sidebar-account" href="settings.html" hidden><span>Settings</span><span>↗</span></a>
+      <a id="settings-nav-link" class="sidebar-account" href="settings.html" style="display:none"><span>Settings</span><span>↗</span></a>
       <a class="sidebar-account" href="account.html"><span>Account</span><span>↗</span></a>
     </aside>
 
@@ -224,7 +224,7 @@
       // Background session share only — never blocks the UI
       if (isDesktopApp) {
         const settingsLink = document.getElementById("settings-nav-link");
-        if (settingsLink) settingsLink.hidden = false;
+        if (settingsLink) settingsLink.style.display = "";
         shareSessionWithDesktop();
         setInterval(() => shareSessionWithDesktop(), 3000);
       }
