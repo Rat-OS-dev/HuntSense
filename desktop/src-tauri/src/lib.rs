@@ -123,7 +123,7 @@ pub fn run() {
                             let _ = window.eval(js);
                         }
                     }
-                    thread::sleep(Duration::from_secs(2));
+                    thread::sleep(Duration::from_secs(10));
                 }
             });
 
@@ -532,7 +532,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
             Ok(resp) => { last_err = format!("R2 rejected ({})", resp.status()); }
             Err(e) => { last_err = format!("R2 upload failed: {e}"); }
         }
-        if attempt < 2 { thread::sleep(Duration::from_secs(2)); }
+        if attempt < 2 { thread::sleep(Duration::from_secs(10)); }
     }
     if !ok { return Err(last_err); }
 
@@ -1108,7 +1108,7 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
     let mut in_match = false;
     let mut scans = 0u32;
     loop {
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(Duration::from_secs(10));
         scans += 1;
         if scans % 15 == 1 { diag(app, "TRACE", &format!("log scan #{} size_was={}", scans, last_size)); }
         let Ok(meta) = std::fs::metadata(&log_path) else { diag(app, "WARN", "Game.log disappeared"); continue; };
