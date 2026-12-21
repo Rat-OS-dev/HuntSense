@@ -48,9 +48,13 @@ struct SessionPayload {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .manage(AuthState::default())
         .setup(|app| {
             diag(app.handle(), "INFO", &session_header(app.handle()));
+            // Enable autostart
+            use tauri_plugin_autostart::ManagerExt;
+            let _ = app.autolaunch().enable();
             let _ = upload_diag_log(app.handle());
             let handle = app.handle().clone();
             app.listen("tauri://close-requested", move |_| {
@@ -327,7 +331,7 @@ fn start_background_uploader(app: tauri::AppHandle, video_path: std::path::PathB
             let ok = Command::new(&ffmpeg)
                 .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
                 .arg(&video_path)
-                .args(["-vf", "scale=-2:1080", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                .args(["-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
                        "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart"])
                 .arg(&snap)
                 .status()
@@ -433,9 +437,9 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .ok();
     let need_stretch = true; // always apply a light setpts; processor expects normal speed
     let vf = if need_stretch {
-        "setpts=1.0*PTS,scale=-2:1080"
+        "setpts=1.0*PTS,scale=-2:720"
     } else {
-        "scale=-2:1080"
+        "scale=-2:720"
     };
     let ok = Command::new(&ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
