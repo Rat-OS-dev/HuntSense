@@ -350,6 +350,21 @@
         const name = document.createElement("span");
         name.className = "video-name";
         name.textContent = match.video_title || "Untitled video";
+        name.style.cssText = "display:flex;align-items:center;gap:4px";
+        const pencil = document.createElement("span");
+        pencil.textContent = "✎";
+        pencil.style.cssText = "font-size:10px;opacity:0.4;cursor:pointer;margin-left:2px";
+        pencil.title = "Edit title";
+        pencil.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const newTitle = prompt("New title:", match.video_title || "");
+          if (newTitle && newTitle !== match.video_title) {
+            supabase.from("match_analyses").update({video_title: newTitle}).eq("id", match.id).then(() => {
+              name.childNodes[0].textContent = newTitle;
+            });
+          }
+        });
+        name.append(pencil);
 
         const detail = document.createElement("small");
         detail.textContent = isReady
