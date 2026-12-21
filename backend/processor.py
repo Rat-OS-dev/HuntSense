@@ -228,13 +228,13 @@ def find_rounds(path):
 
 def compress_source(source,target):
     run(["ffmpeg","-hide_banner","-loglevel","error","-y","-i",source,
-         "-vf","scale=-2:720","-c:v","libx264","-preset","ultrafast","-crf","28",
+         "-vf","scale=-2:720","-c:v","libx264","-preset","ultrafast","-crf","24",
          "-c:a","aac","-b:a","96k","-movflags","+faststart",target])
 
 def encode_segment(source,start,end,target):
     # Re-encode so the clip has correct duration even if the cut is not on a keyframe
     run(["ffmpeg","-hide_banner","-loglevel","error","-y","-ss",str(start),"-i",source,
-         "-t",str(max(1.0, end-start)),"-c:v","libx264","-preset","ultrafast","-crf","28",
+         "-t",str(max(1.0, end-start)),"-c:v","libx264","-preset","ultrafast","-crf","24",
          "-c:a","aac","-b:a","96k","-movflags","+faststart",target])
 
 def detect_fights(path, model_path):
@@ -273,7 +273,7 @@ def save_fight_clips(match_id,user_id,match_path,local_path,model_path):
     for index,(start,end) in enumerate(events,1):
         clip=temp/f"fight-{match_id}-{index}.mp4"
         run(["ffmpeg","-hide_banner","-loglevel","error","-y","-ss",str(start),"-i",local_path,
-             "-t",str(max(1,end-start)),"-c:v","libx264","-preset","ultrafast","-crf","28",
+             "-t",str(max(1,end-start)),"-c:v","libx264","-preset","ultrafast","-crf","24",
              "-c:a","aac","-b:a","96k","-movflags","+faststart",str(clip)])
         path=f"{user_id}/fight-clips/{match_id}/{index:03d}.mp4"
         notes="AI fight review is not configured."
