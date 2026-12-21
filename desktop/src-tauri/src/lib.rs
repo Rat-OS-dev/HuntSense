@@ -67,6 +67,13 @@ pub fn run() {
             }
             let _ = upload_diag_log(app.handle());
             let handle = app.handle().clone();
+            // Reload if page goes blank
+            let handle_focus = handle.clone();
+            app.listen("tauri://focus", move |_| {
+                if let Some(window) = handle_focus.get_webview_window("main") {
+                    let _ = window.eval("if (!document.body || document.body.innerHTML.length < 100) location.reload();");
+                }
+            });
             app.listen("tauri://close-requested", move |_| {
                 diag(&handle, "INFO", "SESSION END | app closing");
                 let _ = upload_diag_log(&handle);
