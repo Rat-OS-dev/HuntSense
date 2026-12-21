@@ -360,19 +360,20 @@
   
     const consentBar = document.getElementById("consent-bar");
     const consentCheck = document.getElementById("consent-check");
-    const consentArrow = document.getElementById("consent-arrow");
-    function updateConsent() {
-      const checked = consentCheck.checked;
-      consentBar.classList.toggle("collapsed", checked);
-      consentArrow.hidden = !checked;
-      consentCheck.parentElement.hidden = checked;
-    }
-    consentCheck.addEventListener("change", updateConsent);
-    consentArrow.addEventListener("click", () => {
-      consentCheck.checked = false;
-      updateConsent();
+    // Check if already consented
+    (async () => {
+      const { data } = await supabase.from("match_analyses").select("consent_training").eq("id", matchId).single();
+      if (data?.consent_training) {
+        consentBar.remove();
+        return;
+      }
+    })();
+    consentCheck.addEventListener("change", async () => {
+      if (consentCheck.checked) {
+        await supabase.from("match_analyses").update({ consent_training: true }).eq("id", matchId);
+        consentBar.remove();
+      }
     });
-    updateConsent();
 
   </script>
 </body>
