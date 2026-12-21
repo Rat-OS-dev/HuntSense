@@ -323,6 +323,28 @@
 
         const preview = document.createElement("span");
         preview.className = "video-tile-preview";
+        // Load middle frame as thumbnail
+        if (match.video_path) {
+          const thumb = document.createElement("video");
+          thumb.muted = true;
+          thumb.preload = "metadata";
+          thumb.style.cssText = "width:100%;height:100%;object-fit:cover;position:absolute;inset:0";
+          thumb.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + match.video_path;
+          thumb.addEventListener("loadedmetadata", () => {
+            thumb.currentTime = thumb.duration / 2;
+          });
+          thumb.addEventListener("seeked", () => {
+            const canvas = document.createElement("canvas");
+            canvas.width = thumb.videoWidth || 320;
+            canvas.height = thumb.videoHeight || 180;
+            canvas.getContext("2d").drawImage(thumb, 0, 0);
+            preview.style.backgroundImage = "url(" + canvas.toDataURL() + ")";
+            preview.style.backgroundSize = "cover";
+            thumb.remove();
+          });
+          preview.style.position = "relative";
+          preview.append(thumb);
+        }
 
         const badge = document.createElement("span");
         const isReady = match.status === "ready";
@@ -340,6 +362,21 @@
         const name = document.createElement("span");
         name.className = "video-name";
         name.textContent = match.video_title || "Untitled video";
+        name.style.cssText = "display:flex;align-items:center;gap:4px";
+        const pencil = document.createElement("span");
+        pencil.textContent = "✎";
+        pencil.style.cssText = "font-size:10px;opacity:0.4;cursor:pointer;margin-left:2px";
+        pencil.title = "Edit title";
+        pencil.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const newTitle = prompt("New title:", match.video_title || "");
+          if (newTitle && newTitle !== match.video_title) {
+            supabase.from("match_analyses").update({video_title: newTitle}).eq("id", match.id).then(() => {
+              name.childNodes[0].textContent = newTitle;
+            });
+          }
+        });
+        name.append(pencil);
 
         const detail = document.createElement("small");
         detail.textContent = isReady
