@@ -272,7 +272,7 @@
       showFrameVideo();
     }
 
-    function showFrameVideo() {
+    async function showFrameVideo() {
       if (frameIndex >= frameVideos.length) {
         frameWrap.style.display = "none";
         noVideos.style.display = "block";
@@ -280,7 +280,22 @@
         return;
       }
       const v = frameVideos[frameIndex];
-      frameVideo.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + v.video_path;
+      if (videoLoading) { videoLoading.style.display = "flex"; videoLoading.textContent = "Loading…"; }
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) throw new Error("Not signed in");
+        const resp = await fetch("https://huntsense-r2-api.onrender.com/v1/objects/signed-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
+          body: JSON.stringify({ key: v.video_path })
+        });
+        if (!resp.ok) throw new Error("API " + resp.status);
+        const result = await resp.json();
+        frameVideo.src = result.url;
+      } catch (e) {
+        if (videoLoading) videoLoading.textContent = "Error: " + e.message;
+        frameVideo.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + v.video_path;
+      }
       frameWrap.style.display = "block";
       noVideos.style.display = "none";
       frameStatus.textContent = (frameIndex + 1) + " / " + frameVideos.length + " — " + (v.video_title || "Untitled");
