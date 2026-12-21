@@ -328,15 +328,26 @@
         const form = new FormData();
         form.append("file", blob, "frame.jpg");
         form.append("name", key);
-        const rf = await fetch("https://api.roboflow.com/dataset/huntsense-v1-er0ah/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
-          method: "POST",
-          body: form
-        });
-        if (!rf.ok) frameCount.textContent = "Roboflow: " + rf.status;
+        try {
+          const rf = await fetch("https://api.roboflow.com/dataset/huntsense-v1-er0ah/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
+            method: "POST",
+            body: form
+          });
+          const rfText = await rf.text();
+          if (!rf.ok) {
+            frameCount.textContent = "RF error " + rf.status + ": " + rfText.slice(0, 50);
+          } else {
+            frameCount.textContent = savedCount + " saved (RF ok)";
+          }
+        } catch (e) {
+          frameCount.textContent = "RF fail: " + e.message;
+        }
       }
     });
 
     document.getElementById("next-video").addEventListener("click", async () => {
+      frameVideo.pause();
+      frameVideo.src = "";
       if (frameVideos[frameIndex]) {
         await supabase.from("match_analyses").update({ framed: true }).eq("id", frameVideos[frameIndex].id);
       }
