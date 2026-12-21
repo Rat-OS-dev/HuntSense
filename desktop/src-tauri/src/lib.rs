@@ -327,7 +327,7 @@ fn start_background_uploader(app: tauri::AppHandle, video_path: std::path::PathB
             let ok = Command::new(&ffmpeg)
                 .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
                 .arg(&video_path)
-                .args(["-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                .args(["-vf", "scale=-2:1080", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
                        "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart"])
                 .arg(&snap)
                 .status()
@@ -433,9 +433,9 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .ok();
     let need_stretch = true; // always apply a light setpts; processor expects normal speed
     let vf = if need_stretch {
-        "setpts=1.0*PTS,scale=-2:720"
+        "setpts=1.0*PTS,scale=-2:1080"
     } else {
-        "scale=-2:720"
+        "scale=-2:1080"
     };
     let ok = Command::new(&ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
