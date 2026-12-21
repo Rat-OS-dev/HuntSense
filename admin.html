@@ -258,12 +258,12 @@
     const frameCount = document.getElementById("frame-count");
 
     async function loadFrameVideos() {
-      const reviewed = JSON.parse(localStorage.getItem("huntsense-reviewed-videos") || "[]");
       const { data } = await supabase.from("match_analyses")
         .select("id,video_path,video_title")
         .eq("consent_training", true)
+        .eq("framed", false)
         .order("created_at", { ascending: false });
-      frameVideos = (data || []).filter(v => !reviewed.includes(v.id));
+      frameVideos = data || [];
       if (!frameVideos.length) {
         frameStatus.textContent = "";
         noVideos.style.display = "block";
@@ -335,11 +335,9 @@
       }
     });
 
-    document.getElementById("next-video").addEventListener("click", () => {
+    document.getElementById("next-video").addEventListener("click", async () => {
       if (frameVideos[frameIndex]) {
-        const reviewed = JSON.parse(localStorage.getItem("huntsense-reviewed-videos") || "[]");
-        reviewed.push(frameVideos[frameIndex].id);
-        localStorage.setItem("huntsense-reviewed-videos", JSON.stringify(reviewed));
+        await supabase.from("match_analyses").update({ framed: true }).eq("id", frameVideos[frameIndex].id);
       }
       frameIndex++;
       showFrameVideo();
