@@ -280,6 +280,7 @@
         return;
       }
       const v = frameVideos[frameIndex];
+      if (videoLoading) { videoLoading.style.display = "flex"; videoLoading.textContent = "Loading…"; }
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (!session?.access_token) throw new Error("Not signed in");
@@ -292,6 +293,7 @@
         const result = await resp.json();
         frameVideo.src = result.url;
       } catch (e) {
+        if (videoLoading) videoLoading.textContent = "Error: " + e.message;
         frameVideo.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + v.video_path;
       }
       frameWrap.style.display = "block";
@@ -301,32 +303,35 @@
     }
 
     document.getElementById("save-frame").addEventListener("click", async () => {
-      if (!frameVideo.src || frameVideo.paused === false) frameVideo.pause();
-      const canvas = document.createElement("canvas");
-      canvas.width = frameVideo.videoWidth;
-      canvas.height = frameVideo.videoHeight;
-      canvas.getContext("2d").drawImage(frameVideo, 0, 0);
-      const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", 0.9));
-      const v = frameVideos[frameIndex];
-      const key = "frames/" + v.id + "/" + Date.now() + ".jpg";
-      const { data: user } = await supabase.auth.getUser();
-      const { error } = await supabase.from("yolo_frames").insert({
-        user_id: user.user.id,
-        video_id: v.id,
-        frame_time: frameVideo.currentTime,
-        storage_key: key
-      });
-      if (!error) {
+      frameVideo.pause();
+      frameCount.textContent = "Saving…";
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = frameVideo.videoWidth || 1920;
+        canvas.height = frameVideo.videoHeight || 1080;
+        canvas.getContext("2d").drawImage(frameVideo, 0, 0);
+        const blob = await new Promise((r, j) => canvas.toBlob(b => b ? r(b) : j("canvas failed"), "image/jpeg", 0.9));
+        const v = frameVideos[frameIndex];
+        const key = "frames/" + v.id + "/" + Date.now() + ".jpg";
+        const { data: user } = await supabase.auth.getUser();
+        const { error } = await supabase.from("yolo_frames").insert({
+          user_id: user.user.id,
+          video_id: v.id,
+          frame_time: frameVideo.currentTime,
+          storage_key: key
+        });
+        if (error) throw new Error(error.message);
         savedCount++;
-        frameCount.textContent = savedCount + " frames saved this session";
+        frameCount.textContent = savedCount + " frames saved";
         // Upload to Roboflow
         const form = new FormData();
         form.append("file", blob, "frame.jpg");
         form.append("name", key);
-        await fetch("https://api.roboflow.com/dataset/huntsense-v1/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
-          method: "POST",
-          body: form
+        fetch("https://api.roboflow.com/dataset/huntsense-v1/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
+          method: "POST", body: form
         }).catch(() => {});
+      } catch (e) {
+        frameCount.textContent = "Error: " + e.message;
       }
     });
 
