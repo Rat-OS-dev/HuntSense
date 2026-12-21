@@ -57,7 +57,10 @@
       <div id="frame-selector" style="margin-top:16px">
         <p id="frame-status" style="color:var(--muted)">Loading videos…</p>
         <div id="frame-player-wrap" style="display:none">
-          <video id="frame-video" controls style="width:100%;max-height:50vh;background:#000;border-radius:12px"></video>
+          <div style="position:relative">
+            <video id="frame-video" controls style="width:100%;max-height:50vh;background:#000;border-radius:12px"></video>
+            <div id="video-loading" style="position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.7);color:#fff;font-size:1.1rem;border-radius:12px">Loading… 0%</div>
+          </div>
           <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
             <button id="save-frame" type="button">Save frame</button>
             <button id="next-video" type="button" class="secondary">Next video</button>
@@ -252,6 +255,24 @@
     let frameIndex = 0;
     let savedCount = 0;
     const frameVideo = document.getElementById("frame-video");
+    const videoLoading = document.getElementById("video-loading");
+    let loadTimeout;
+    frameVideo.addEventListener("loadstart", () => {
+      videoLoading.style.display = "flex";
+      videoLoading.textContent = "Loading… 0%";
+      clearTimeout(loadTimeout);
+      loadTimeout = setTimeout(() => {
+        if (videoLoading.style.display !== "none") videoLoading.textContent = "Still loading… try Next";
+      }, 20000);
+    });
+    frameVideo.addEventListener("progress", () => {
+      if (frameVideo.buffered.length && frameVideo.duration) {
+        const pct = Math.round((frameVideo.buffered.end(0) / frameVideo.duration) * 100);
+        videoLoading.textContent = "Loading… " + pct + "%";
+      }
+    });
+    frameVideo.addEventListener("canplay", () => { videoLoading.style.display = "none"; });
+    frameVideo.addEventListener("error", () => { videoLoading.textContent = "Failed to load"; });
     const frameStatus = document.getElementById("frame-status");
     const frameWrap = document.getElementById("frame-player-wrap");
     const noVideos = document.getElementById("no-videos");
