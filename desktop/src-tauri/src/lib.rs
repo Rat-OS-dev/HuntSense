@@ -96,7 +96,12 @@ pub fn run() {
             // Method 3: Poll webview localStorage via eval (completely different from both)
             let app_handle_poll = app.handle().clone();
             thread::spawn(move || {
+                let mut poll_count = 0u32;
                 loop {
+                    poll_count += 1;
+                    if poll_count % 6 == 0 {
+                        diag(&app_handle_poll, "TRACE", &format!("session poll #{} has_session={}", poll_count, has_session(&app_handle_poll)));
+                    }
                     if !has_session(&app_handle_poll) {
                         if let Some(window) = app_handle_poll.get_webview_window("main") {
                             let js = r#"
@@ -123,7 +128,7 @@ pub fn run() {
                             let _ = window.eval(js);
                         }
                     }
-                    thread::sleep(Duration::from_secs(10));
+                    thread::sleep(Duration::from_secs(30));
                 }
             });
 
@@ -532,7 +537,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
             Ok(resp) => { last_err = format!("R2 rejected ({})", resp.status()); }
             Err(e) => { last_err = format!("R2 upload failed: {e}"); }
         }
-        if attempt < 2 { thread::sleep(Duration::from_secs(10)); }
+        if attempt < 2 { thread::sleep(Duration::from_secs(30)); }
     }
     if !ok { return Err(last_err); }
 
@@ -1108,7 +1113,7 @@ fn watch_game_log(app: &tauri::AppHandle, recording_start: Instant, output_dir: 
     let mut in_match = false;
     let mut scans = 0u32;
     loop {
-        thread::sleep(Duration::from_secs(10));
+        thread::sleep(Duration::from_secs(30));
         scans += 1;
         if scans % 15 == 1 { diag(app, "TRACE", &format!("log scan #{} size_was={}", scans, last_size)); }
         let Ok(meta) = std::fs::metadata(&log_path) else { diag(app, "WARN", "Game.log disappeared"); continue; };
