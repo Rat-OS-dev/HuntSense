@@ -303,6 +303,9 @@
     }
 
     document.getElementById("save-frame").addEventListener("click", async () => {
+      alert("clicked");
+      frameVideo.pause();
+      frameCount.textContent = "Saving…";
       if (!frameVideo.src || frameVideo.paused === false) frameVideo.pause();
       const canvas = document.createElement("canvas");
       canvas.width = frameVideo.videoWidth;
