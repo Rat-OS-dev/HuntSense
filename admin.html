@@ -280,19 +280,7 @@
         return;
       }
       const v = frameVideos[frameIndex];
-      // Use signed URL like the viewer does
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
-        const resp = await fetch("https://huntsense-r2-api.onrender.com/v1/objects/signed-url", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Authorization": "Bearer " + session.access_token },
-          body: JSON.stringify({ key: v.video_path })
-        });
-        const { url } = await resp.json();
-        frameVideo.src = url || ("https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + v.video_path);
-      } else {
-        frameVideo.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + v.video_path;
-      }
+      frameVideo.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + v.video_path;
       frameWrap.style.display = "block";
       noVideos.style.display = "none";
       frameStatus.textContent = (frameIndex + 1) + " / " + frameVideos.length + " — " + (v.video_title || "Untitled");
