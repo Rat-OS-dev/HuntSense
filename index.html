@@ -323,6 +323,16 @@
 
         const preview = document.createElement("span");
         preview.className = "video-tile-preview";
+        // Use pre-generated thumbnail image
+        if (match.video_path) {
+          const thumbPath = match.video_path.replace(".mp4", ".jpg");
+          const img = document.createElement("img");
+          img.src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + thumbPath;
+          img.style.cssText = "width:100%;height:100%;object-fit:cover;position:absolute;inset:0";
+          img.onerror = () => img.remove();
+          preview.style.position = "relative";
+          preview.append(img);
+        }
 
         const badge = document.createElement("span");
         const isReady = match.status === "ready";
