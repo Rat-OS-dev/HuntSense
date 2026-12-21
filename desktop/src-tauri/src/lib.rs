@@ -406,43 +406,6 @@ fn upload_snapshot(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-
-
-fn upload_bytes_to_r2(key: &str, bytes: &[u8]) -> Result<(), String> {
-    // Placeholder - the full signing is in upload_and_cleanup
-    // For now this is a stub; the processor handles the real upload
-    let _ = (key, bytes);
-    Ok(())
-}
-
-fn cut_matches_local(app: &tauri::AppHandle, video_path: &Path, markers_path: &Path) -> Result<Vec<PathBuf>, String> {
-    let markers_str = std::fs::read_to_string(markers_path).map_err(|e| e.to_string())?;
-    let markers: Vec<serde_json::Value> = serde_json::from_str(&markers_str).unwrap_or_default();
-    let mut starts: Vec<f64> = markers.iter().filter(|m| m["kind"] == "start").filter_map(|m| m["sec"].as_f64()).collect();
-    let mut ends: Vec<f64> = markers.iter().filter(|m| m["kind"] == "end").filter_map(|m| m["sec"].as_f64()).collect();
-    starts.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    ends.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    if starts.is_empty() { return Ok(vec![]); }
-    let ffmpeg = bundled_ffmpeg_path(app);
-    let parent = video_path.parent().unwrap_or(Path::new("."));
-    let mut outputs = vec![];
-    for (i, &start) in starts.iter().enumerate() {
-        let end = ends.iter().find(|&&e| e > start + 10.0).copied().unwrap_or(start + 600.0);
-        let out = parent.join(format!("match-{:02}.mp4", i + 1));
-        let status = Command::new(&ffmpeg)
-            .args(["-y", "-hide_banner", "-loglevel", "error", "-ss", &format!("{:.2}", start - 1.0), "-i"])
-            .arg(video_path)
-            .args(["-t", &format!("{:.2}", end - start + 2.0), "-c", "copy", "-movflags", "+faststart"])
-            .arg(&out)
-            .status()
-            .map_err(|e| e.to_string())?;
-        if status.success() && out.exists() {
-            outputs.push(out);
-        }
-    }
-    Ok(outputs)
-}
-
 fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
     // Refuse empty recordings
     if let Ok(meta) = std::fs::metadata(path) {
@@ -451,29 +414,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
             return Err(format!("Recording is only {} bytes — the game window was not captured. Make sure Hunt is visible (not minimized) and try again.", meta.len()));
         }
     }
-    notify(app, "Hunt closed", "Recording stopped. Cutting matches…");
-    // Cut matches locally before upload
-    let markers_file = path.parent().unwrap_or(Path::new(".")).join("match-markers.json");
-    let local_matches = if markers_file.exists() {
-        cut_matches_local(app, path, &markers_file).unwrap_or_default()
-    } else {
-        vec![]
-    };
-    if !local_matches.is_empty() {
-        diag(app, "INFO", &format!("cut {} matches locally", local_matches.len()));
-        // Upload each match directly and create entries
-        for (i, match_path) in local_matches.iter().enumerate() {
-            let match_key = format!("{}/matches/{}/match-{:02}.mp4", user_id, uuid::Uuid::new_v4(), i + 1);
-            // Simple upload - reuse the signing logic inline for now
-            if let Ok(bytes) = std::fs::read(match_path) {
-                let _ = upload_bytes_to_r2(&match_key, &bytes);
-            }
-            let _ = std::fs::remove_file(match_path);
-        }
-        notify(app, "Uploaded", &format!("{} matches uploaded.", local_matches.len()));
-        let _ = std::fs::remove_file(path);
-        return Ok("matches".into());
-    }
+    notify(app, "Hunt closed", "Recording stopped. Compressing…");
 
     for _ in 0..3 {
         if has_session(app) { break; }
@@ -518,7 +459,12 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let bytes = std::fs::read(&upload_path).map_err(|e| format!("Could not read recording: {e}"))?;
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hunt.mp4");
     let title = file_name.trim_end_matches(".mp4").replace('-', " ");
-    let object_name = format!("{user_id}/recordings/{}.mp4", uuid::Uuid::new_v4());
+    let job_id = uuid::Uuid::new_v4();
+    let object_name = if !local_matches.is_empty() {
+        format!("{user_id}/matches/{job_id}/match-01.mp4")
+    } else {
+        format!("{user_id}/recordings/{}.mp4", uuid::Uuid::new_v4())
+    };
 
     diag(app, "INFO", &format!("upload start size={} path={}", bytes.len(), path.display()));
     notify(app, "Uploading", &format!("Sending {} MB to HuntSense…", bytes.len() / 1_000_000));
@@ -612,16 +558,26 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         }
     }
 
-    // Queue immediately so the site shows it from any device
+    // Create entry - match_analyses if we cut locally, otherwise queue for processor
     let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build()
         .map_err(|e| e.to_string())?;
-    let job = serde_json::json!({
-        "user_id": user_id,
-        "source_path": object_name,
-        "source_title": title,
-        "status": "queued"
-    });
-    let r = client.post(format!("{SUPABASE_URL}/rest/v1/video_processing_jobs"))
+    let job = if !local_matches.is_empty() {
+        serde_json::json!({
+            "user_id": user_id,
+            "video_path": object_name,
+            "video_title": title,
+            "status": "ready"
+        })
+    } else {
+        serde_json::json!({
+            "user_id": user_id,
+            "source_path": object_name,
+            "source_title": title,
+            "status": "queued"
+        })
+    };
+    let table = if !local_matches.is_empty() { "match_analyses" } else { "video_processing_jobs" };
+    let r = client.post(format!("{SUPABASE_URL}/rest/v1/{table}"))
         .header("Authorization", format!("Bearer {token}"))
         .header("apikey", SUPABASE_ANON_KEY)
         .header("Content-Type", "application/json")
