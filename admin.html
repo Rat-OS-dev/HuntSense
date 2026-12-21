@@ -296,7 +296,6 @@
       const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", 0.9));
       const v = frameVideos[frameIndex];
       const key = "frames/" + v.id + "/" + Date.now() + ".jpg";
-      // Upload to R2 via the existing API or store reference
       const { data: user } = await supabase.auth.getUser();
       const { error } = await supabase.from("yolo_frames").insert({
         user_id: user.user.id,
@@ -307,11 +306,11 @@
       if (!error) {
         savedCount++;
         frameCount.textContent = savedCount + " frames saved this session";
-        // Upload the actual image
+        // Upload to Roboflow
         const form = new FormData();
         form.append("file", blob, "frame.jpg");
-        form.append("key", key);
-        await fetch("https://huntsense-r2-api.onrender.com/upload-frame", {
+        form.append("name", key);
+        await fetch("https://api.roboflow.com/dataset/huntsense-v1/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
           method: "POST",
           body: form
         }).catch(() => {});
