@@ -280,7 +280,6 @@
         return;
       }
       const v = frameVideos[frameIndex];
-      if (videoLoading) { videoLoading.style.display = "flex"; videoLoading.textContent = "Loading…"; }
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (!session?.access_token) throw new Error("Not signed in");
