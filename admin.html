@@ -279,7 +279,7 @@
         frameStatus.textContent = "All videos reviewed.";
         return;
       }
-      const v = frameVideos[frameIndex]; videoLoading.textContent = "Loading…"; }
+      const v = frameVideos[frameIndex];
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (!session?.access_token) throw new Error("Not signed in");
