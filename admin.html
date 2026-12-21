@@ -258,11 +258,12 @@
     const frameCount = document.getElementById("frame-count");
 
     async function loadFrameVideos() {
+      const reviewed = JSON.parse(localStorage.getItem("huntsense-reviewed-videos") || "[]");
       const { data } = await supabase.from("match_analyses")
         .select("id,video_path,video_title")
         .eq("consent_training", true)
         .order("created_at", { ascending: false });
-      frameVideos = data || [];
+      frameVideos = (data || []).filter(v => !reviewed.includes(v.id));
       if (!frameVideos.length) {
         frameStatus.textContent = "";
         noVideos.style.display = "block";
@@ -327,7 +328,7 @@
         const form = new FormData();
         form.append("file", blob, "frame.jpg");
         form.append("name", key);
-        await fetch("https://api.roboflow.com/dataset/huntsense-v1-er0ah/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
+        await fetch("https://api.roboflow.com/dataset/huntsense-v1/upload?api_key=U9vJtpGIrtPKWdJfV15Q", {
           method: "POST",
           body: form
         }).catch(() => {});
@@ -335,6 +336,11 @@
     });
 
     document.getElementById("next-video").addEventListener("click", () => {
+      if (frameVideos[frameIndex]) {
+        const reviewed = JSON.parse(localStorage.getItem("huntsense-reviewed-videos") || "[]");
+        reviewed.push(frameVideos[frameIndex].id);
+        localStorage.setItem("huntsense-reviewed-videos", JSON.stringify(reviewed));
+      }
       frameIndex++;
       showFrameVideo();
     });
