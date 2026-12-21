@@ -354,6 +354,14 @@ def process_job(job):
             encode_segment(str(original),start,end,str(out))
             storage=f"{uid}/matches/{jid}/match-{idx:02d}.mp4"
             r2_upload(str(out),storage)
+            # Generate thumbnail from middle of the match
+            thumb=work/f"match-{idx:02d}.jpg"
+            mid = (start + end) / 2
+            run(["ffmpeg","-hide_banner","-loglevel","error","-y","-ss",str(mid),"-i",str(original),
+                 "-frames:v","1","-q:v","5",str(thumb)])
+            if thumb.exists():
+                thumb_key=f"{uid}/matches/{jid}/match-{idx:02d}.jpg"
+                r2_upload(str(thumb),thumb_key)
             if not verify_storage_object(storage, str(out)):
                 raise RuntimeError(f"Uploaded match could not be verified in R2: {storage}")
             row=supabase.table("match_analyses").insert({
