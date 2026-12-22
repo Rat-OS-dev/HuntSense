@@ -51,18 +51,9 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .manage(AuthState::default())
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
             diag(app.handle(), "INFO", &session_header(app.handle()));
-            // Crash recovery - reload if webview dies
-            let handle = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                loop {
-                    std::thread::sleep(std::time::Duration::from_secs(10));
-                    if let Some(w) = handle.get_webview_window("main") {
-                        let _ = w.eval("if(document.body&&document.body.innerText.length<50)location.reload()");
-                    }
-                }
-            });
             // Enable autostart
             use tauri_plugin_autostart::ManagerExt;
             let _ = app.autolaunch().enable();
@@ -112,10 +103,11 @@ pub fn run() {
             });
 
             // Session poll disabled - was causing freezes
-            let app_handle_poll = app.handle().clone();
+            let _app_handle_poll = app.handle().clone();
             thread::spawn(move || {
-                loop { thread::sleep(Duration::from_secs(3600)); } // disabled
-                /*
+                loop { thread::sleep(Duration::from_secs(3600)); }
+            });
+            /*
                 let mut poll_count = 0u32;
                 loop {
                     poll_count += 1;
