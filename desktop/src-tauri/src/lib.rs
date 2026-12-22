@@ -231,6 +231,13 @@ fn apply_session(app: &tauri::AppHandle, payload: SessionPayload) -> Result<(), 
     Ok(())
 }
 
+
+#[tauri::command]
+fn save_notification_settings(app: tauri::AppHandle, settings: String) -> Result<(), String> {
+    let path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("notification-settings.json");
+    std::fs::write(&path, settings).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn set_supabase_session(app: tauri::AppHandle, payload: SessionPayload) -> Result<(), String> {
     diag(&app, "INFO", &format!("session set user={}", payload.user_id));
@@ -716,6 +723,30 @@ fn upload_diag_log(app: &tauri::AppHandle) {
 
 fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
     diag(app, "NOTIFY", &format!("{} | {}", title, body));
+    // Check if this notification type is enabled
+    let key = match title {
+        "Hunt: Showdown detected" => "n-detected",
+        "Looking for the game window" => "n-window",
+        "Recording started" => "n-rec-start",
+        "Recording finished" => "n-rec-end",
+        "Hunt closed" | "Hunt: Showdown ended" => "n-end",
+        "Match start detected" | "Match start marked" => "n-match",
+        "Match end detected" | "Match end marked" => "n-match-end",
+        "Uploading" => "n-uploading",
+        "Uploaded" | "Uploaded to HuntSense" => "n-upload",
+        "Upload failed — local file kept" => "n-fail",
+        "Wayland is not supported" | "No Game.log found" | "Recording could not start" => "n-warn",
+        _ => "n-warn",
+    };
+    // Read setting from a file (set by the webview)
+    let settings_path = app.path().app_data_dir().unwrap_or_default().join("notification-settings.json");
+    if let Ok(raw) = std::fs::read_to_string(&settings_path) {
+        if let Ok(settings) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if settings.get(key).and_then(|v| v.as_bool()) == Some(false) {
+                return;
+            }
+        }
+    }
     let _ = app
         .notification()
         .builder()
