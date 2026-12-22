@@ -102,46 +102,10 @@ pub fn run() {
                 }
             });
 
-            // Session poll disabled - was causing freezes
+            // Session poll disabled
             let _app_handle_poll = app.handle().clone();
             thread::spawn(move || {
                 loop { thread::sleep(Duration::from_secs(3600)); }
-            });
-            /*
-                let mut poll_count = 0u32;
-                loop {
-                    poll_count += 1;
-                    if poll_count % 6 == 0 {
-                        diag(&app_handle_poll, "TRACE", &format!("session poll #{} has_session={}", poll_count, has_session(&app_handle_poll)));
-                    }
-                    if !has_session(&app_handle_poll) {
-                        if let Some(window) = app_handle_poll.get_webview_window("main") {
-                            let js = r#"
-                                (function() {
-                                  try {
-                                    const raw = localStorage.getItem('__huntsense_session_bridge');
-                                    if (!raw) return;
-                                    const data = JSON.parse(raw);
-                                    if (data.access_token && data.user_id) {
-                                      // Side-effect: call invoke if available (triggers method 1)
-                                      const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
-                                      if (inv) {
-                                        inv('set_supabase_session', { payload: data }).catch(()=>{});
-                                      }
-                                      // Also emit event (triggers method 2)
-                                      const emit = window.__TAURI__?.event?.emit || window.__TAURI__?.emit;
-                                      if (emit) {
-                                        emit('huntsense-session', data).catch(()=>{});
-                                      }
-                                    }
-                                  } catch(e) {}
-                                })()
-                            "#;
-                            let _ = window.eval(js);
-                        }
-                    }
-                    thread::sleep(Duration::from_secs(30));
-                }
             });
 
             let app_handle2 = app.handle().clone();
