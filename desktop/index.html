@@ -39,7 +39,18 @@
     <a class="nav-item" data-page="settings">Settings</a>
   </aside>
   <main class="main">
-    <div id="videos-page">
+    
+    <div id="login-page">
+      <h1>Sign In</h1>
+      <form id="login-form" style="max-width:320px">
+        <input type="email" id="email" placeholder="Email" required style="width:100%;padding:12px;margin:8px 0;border:1px solid #333;border-radius:8px;background:#111;color:#fff">
+        <input type="password" id="password" placeholder="Password" required style="width:100%;padding:12px;margin:8px 0;border:1px solid #333;border-radius:8px;background:#111;color:#fff">
+        <button type="submit" style="width:100%;padding:12px;margin-top:12px;border:0;border-radius:8px;background:linear-gradient(145deg,#e5c18a,#b88b4e);color:#17120a;font-weight:700;cursor:pointer">Sign In</button>
+        <p id="login-error" style="color:#f66;margin-top:12px"></p>
+      </form>
+    </div>
+
+    <div id="videos-page" style="display:none">
       <h1>My Videos</h1>
       <div id="video-list" class="videos"><p class="status">Loading…</p></div>
     </div>
@@ -114,7 +125,47 @@
       document.getElementById("player-video").src = "";
     }
 
-    loadVideos();
+    
+    const loginForm = document.getElementById("login-form");
+    const loginPage = document.getElementById("login-page");
+    const videosPage = document.getElementById("videos-page");
+
+    async function checkSession() {
+      const session = localStorage.getItem("sb-rtyzudbbwoulrysvypql-auth-token");
+      if (session) {
+        loginPage.style.display = "none";
+        videosPage.style.display = "block";
+        loadVideos();
+      }
+    }
+
+    loginForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("email").value;
+      const password = document.getElementById("password").value;
+      document.getElementById("login-error").textContent = "";
+      try {
+        const resp = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=password", {
+          method: "POST",
+          headers: { "apikey": SUPABASE_KEY, "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await resp.json();
+        if (data.access_token) {
+          localStorage.setItem("sb-rtyzudbbwoulrysvypql-auth-token", JSON.stringify(data));
+          loginPage.style.display = "none";
+          videosPage.style.display = "block";
+          loadVideos();
+        } else {
+          document.getElementById("login-error").textContent = data.error_description || "Sign in failed";
+        }
+      } catch(e) {
+        document.getElementById("login-error").textContent = "Connection error";
+      }
+    };
+
+    checkSession();
+
   </script>
 </body>
 </html>
