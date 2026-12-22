@@ -57,10 +57,17 @@
     <div id="settings-page" style="display:none">
       <h1>Settings</h1>
       <div class="settings">
-        <div class="setting-row"><label>Hunt started</label><input type="checkbox" id="n-start" checked></div>
+        <div class="setting-row"><label>Hunt detected</label><input type="checkbox" id="n-detected" checked></div>
+        <div class="setting-row"><label>Looking for window</label><input type="checkbox" id="n-window" checked></div>
+        <div class="setting-row"><label>Recording started</label><input type="checkbox" id="n-rec-start" checked></div>
+        <div class="setting-row"><label>Recording finished</label><input type="checkbox" id="n-rec-end" checked></div>
         <div class="setting-row"><label>Hunt closed</label><input type="checkbox" id="n-end" checked></div>
         <div class="setting-row"><label>Match started</label><input type="checkbox" id="n-match" checked></div>
+        <div class="setting-row"><label>Match ended</label><input type="checkbox" id="n-match-end" checked></div>
+        <div class="setting-row"><label>Uploading</label><input type="checkbox" id="n-uploading" checked></div>
         <div class="setting-row"><label>Upload complete</label><input type="checkbox" id="n-upload" checked></div>
+        <div class="setting-row"><label>Upload failed</label><input type="checkbox" id="n-fail" checked></div>
+        <div class="setting-row"><label>Warnings</label><input type="checkbox" id="n-warn" checked></div>
       </div>
     </div>
   </main>
@@ -72,6 +79,18 @@
     </div>
   </div>
   <script>
+
+    async function saveSettings() {
+      const settings = {};
+      ["n-detected","n-window","n-rec-start","n-rec-end","n-end","n-match","n-match-end","n-uploading","n-upload","n-fail","n-warn"].forEach(id => {
+        settings[id] = document.getElementById(id)?.checked !== false;
+      });
+      try {
+        const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
+        if (inv) await inv("save_notification_settings", { settings: JSON.stringify(settings) });
+      } catch(e) {}
+    }
+
 
     function log(msg) {
       console.log("[HuntSense]", msg);
@@ -95,10 +114,10 @@
     });
 
     // Settings
-    ["n-start","n-end","n-match","n-upload"].forEach(id => {
+    ["n-detected","n-window","n-rec-start","n-rec-end","n-end","n-match","n-match-end","n-uploading","n-upload","n-fail","n-warn"].forEach(id => {
       const el = document.getElementById(id);
       el.checked = localStorage.getItem(id) !== "false";
-      el.onchange = () => localStorage.setItem(id, el.checked);
+      el.onchange = () => { localStorage.setItem(id, el.checked); saveSettings(); };
     });
 
     // Load videos
