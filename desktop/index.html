@@ -1,17 +1,120 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="UTF-8">
-  <style>body,html{margin:0;padding:0;height:100%;overflow:hidden}iframe{width:100%;height:100%;border:0}</style>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>HuntSense</title>
+  <style>
+    :root{--gold:#d5ad70;--gold-bright:#f0c987;--muted:#a49d90;--bg:#0c0e0d;--card:#151815}
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:system-ui,sans-serif;background:var(--bg);color:#f4f0e8;min-height:100vh}
+    .sidebar{position:fixed;left:0;top:0;width:200px;height:100vh;background:#111;padding:20px;border-right:1px solid rgba(255,255,255,.08)}
+    .brand{font-size:1.3rem;font-weight:700;color:var(--gold-bright);margin-bottom:30px}
+    .nav-item{display:block;padding:12px;margin:4px 0;border-radius:8px;color:#aaa;text-decoration:none;cursor:pointer}
+    .nav-item:hover,.nav-item.active{background:rgba(213,173,112,.15);color:var(--gold-bright)}
+    .main{margin-left:200px;padding:30px}
+    h1{font-size:1.8rem;margin-bottom:20px}
+    .videos{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
+    .video-card{background:var(--card);border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:16px;cursor:pointer;transition:.2s}
+    .video-card:hover{border-color:var(--gold);transform:translateY(-2px)}
+    .video-card h3{font-size:1rem;margin-bottom:8px}
+    .video-card p{color:var(--muted);font-size:.85rem}
+    .settings{max-width:400px}
+    .setting-row{display:flex;justify-content:space-between;align-items:center;padding:14px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+    .setting-row label{color:#ddd}
+    .setting-row input[type=checkbox]{width:20px;height:20px;accent-color:var(--gold)}
+    .player-overlay{position:fixed;inset:0;background:rgba(0,0,0,.9);display:none;align-items:center;justify-content:center;z-index:100}
+    .player-overlay.open{display:flex}
+    .player-box{width:90%;max-width:900px;background:var(--card);border-radius:16px;padding:20px}
+    .player-box video{width:100%;border-radius:8px;background:#000}
+    .player-box h2{margin-bottom:12px}
+    .close-btn{float:right;background:none;border:0;color:#fff;font-size:1.5rem;cursor:pointer}
+    .status{color:var(--muted);padding:40px;text-align:center}
+  </style>
 </head>
 <body>
-  <iframe src="https://rat-os-dev.github.io/HuntSense/" allow="autoplay"></iframe>
+  <aside class="sidebar">
+    <div class="brand">HuntSense</div>
+    <a class="nav-item active" data-page="videos">My Videos</a>
+    <a class="nav-item" data-page="settings">Settings</a>
+  </aside>
+  <main class="main">
+    <div id="videos-page">
+      <h1>My Videos</h1>
+      <div id="video-list" class="videos"><p class="status">Loading…</p></div>
+    </div>
+    <div id="settings-page" style="display:none">
+      <h1>Settings</h1>
+      <div class="settings">
+        <div class="setting-row"><label>Hunt started</label><input type="checkbox" id="n-start" checked></div>
+        <div class="setting-row"><label>Hunt closed</label><input type="checkbox" id="n-end" checked></div>
+        <div class="setting-row"><label>Match started</label><input type="checkbox" id="n-match" checked></div>
+        <div class="setting-row"><label>Upload complete</label><input type="checkbox" id="n-upload" checked></div>
+      </div>
+    </div>
+  </main>
+  <div class="player-overlay" id="player">
+    <div class="player-box">
+      <button class="close-btn" onclick="closePlayer()">×</button>
+      <h2 id="player-title">Video</h2>
+      <video id="player-video" controls></video>
+    </div>
+  </div>
   <script>
-    // Reload iframe if it goes blank
-    setInterval(() => {
-      const f = document.querySelector("iframe");
-      try { if (f.contentDocument && f.contentDocument.body && f.contentDocument.body.innerText.length < 50) f.src = f.src; } catch(e) {}
-    }, 5000);
+    const SUPABASE_URL = "https://rtyzudbbwoulrysvypql.supabase.co";
+    const SUPABASE_KEY = "";
+    
+    // Navigation
+    document.querySelectorAll(".nav-item").forEach(el => {
+      el.onclick = () => {
+        document.querySelectorAll(".nav-item").forEach(n => n.classList.remove("active"));
+        el.classList.add("active");
+        document.getElementById("videos-page").style.display = el.dataset.page === "videos" ? "block" : "none";
+        document.getElementById("settings-page").style.display = el.dataset.page === "settings" ? "block" : "none";
+      };
+    });
+
+    // Settings
+    ["n-start","n-end","n-match","n-upload"].forEach(id => {
+      const el = document.getElementById(id);
+      el.checked = localStorage.getItem(id) !== "false";
+      el.onchange = () => localStorage.setItem(id, el.checked);
+    });
+
+    // Load videos
+    async function loadVideos() {
+      const list = document.getElementById("video-list");
+      try {
+        const session = localStorage.getItem("sb-rtyzudbbwoulrysvypql-auth-token");
+        if (!session) { list.innerHTML = '<p class="status">Sign in on the website first, then reopen the app.</p>'; return; }
+        const token = JSON.parse(session).access_token;
+        const resp = await fetch(SUPABASE_URL + "/rest/v1/match_analyses?select=id,video_title,video_path,created_at&order=created_at.desc&limit=50", {
+          headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + token }
+        });
+        const videos = await resp.json();
+        if (!videos.length) { list.innerHTML = '<p class="status">No videos yet. Play Hunt to record.</p>'; return; }
+        list.innerHTML = videos.map(v => `
+          <div class="video-card" onclick="playVideo('${v.video_path}','${(v.video_title||"Untitled").replace(/'/g,"")}')">
+            <h3>${v.video_title || "Untitled"}</h3>
+            <p>${new Date(v.created_at).toLocaleDateString()}</p>
+          </div>
+        `).join("");
+      } catch(e) {
+        list.innerHTML = '<p class="status">Could not load videos.</p>';
+      }
+    }
+
+    function playVideo(path, title) {
+      document.getElementById("player-title").textContent = title;
+      document.getElementById("player-video").src = "https://pub-67c5a64a5e844d94905b05f4cdbcca24.r2.dev/" + path;
+      document.getElementById("player").classList.add("open");
+    }
+    function closePlayer() {
+      document.getElementById("player").classList.remove("open");
+      document.getElementById("player-video").src = "";
+    }
+
+    loadVideos();
   </script>
 </body>
 </html>
