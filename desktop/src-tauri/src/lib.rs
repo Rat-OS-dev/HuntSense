@@ -52,6 +52,17 @@ pub fn run() {
         .manage(AuthState::default())
         .setup(|app| {
             diag(app.handle(), "INFO", &session_header(app.handle()));
+            // Crash recovery - reload if webview dies
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    if let Some(w) = handle.get_webview_window("main") {
+                        let _ = w.eval("if(document.body&&document.body.innerText.length<50)location.reload()");
+                    }
+                }
+            });
             // Enable autostart
             use tauri_plugin_autostart::ManagerExt;
             let _ = app.autolaunch().enable();
