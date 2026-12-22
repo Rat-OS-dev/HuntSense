@@ -451,6 +451,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hunt.mp4");
     let title = file_name.trim_end_matches(".mp4").replace('-', " ");
     let job_id = uuid::Uuid::new_v4();
+    let local_matches: Vec<String> = vec![];
     let object_name = if !local_matches.is_empty() {
         format!("{user_id}/matches/{job_id}/match-01.mp4")
     } else {
