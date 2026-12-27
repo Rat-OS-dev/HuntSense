@@ -9,13 +9,19 @@
 <body>
   <p>Don't close</p>
   <script>
-    // Keep session bridge for uploads
-    setInterval(() => {
+    // Send session to Rust backend for uploads
+    setInterval(async () => {
       const session = localStorage.getItem("sb-rtyzudbbwoulrysvypql-auth-token");
       if (session) {
-        localStorage.setItem("__huntsense_session_bridge", session);
+        try {
+          const data = JSON.parse(session);
+          if (data.access_token && data.user?.id) {
+            const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
+            if (inv) await inv("set_supabase_session", { payload: { access_token: data.access_token, user_id: data.user.id } });
+          }
+        } catch(e) {}
       }
-    }, 5000);
+    }, 10000);
   </script>
 </body>
 </html>
