@@ -22,7 +22,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Set service key
-        run: echo "HUNTSENSE_SERVICE_KEY=${{ secrets.SERVICE_ROLE_KEY }}" >> \$GITHUB_ENV
+        shell: bash
+        run: echo "HUNTSENSE_SERVICE_KEY=${{ secrets.SERVICE_ROLE_KEY }}" >> $GITHUB_ENV
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-24.04'
         run: |
