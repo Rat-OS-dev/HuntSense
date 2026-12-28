@@ -27,6 +27,9 @@ const TARGET_FPS: f64 = 24.0;
 const FRAME_INTERVAL: Duration = Duration::from_millis(41);
 const SUPABASE_URL: &str = "https://rtyzudbbwoulrysvypql.supabase.co";
 const SUPABASE_ANON_KEY: &str = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
+fn service_key() -> String {
+    std::env::var("HUNTSENSE_SERVICE_KEY").unwrap_or_else(|_| SUPABASE_ANON_KEY.to_string())
+}
 const SESSION_FILE: &str = "supabase_session.json";
 
 const R2_API_URL: &str = "https://huntsense-r2-api.onrender.com";
@@ -255,7 +258,7 @@ fn delete_processing_recording(app: tauri::AppHandle, job_id: String) -> Result<
         .build().map_err(|e| format!("Could not start delete request: {e}"))?;
     let job_url = format!("{SUPABASE_URL}/rest/v1/video_processing_jobs?id=eq.{}&user_id=eq.{}&select=source_path",
         urlencoding::encode(&job_id), urlencoding::encode(&user_id));
-    let lookup = client.get(&job_url).header("Authorization", format!("Bearer {token}"))
+    let lookup = client.get(&job_url).header("Authorization", format!("Bearer {}", service_key()))
         .header("apikey", SUPABASE_ANON_KEY).send()
         .map_err(|e| format!("Could not find the recording: {e}"))?;
     if !lookup.status().is_success() { return Err(format!("Could not verify recording ownership ({})", lookup.status())); }
@@ -266,7 +269,7 @@ fn delete_processing_recording(app: tauri::AppHandle, job_id: String) -> Result<
         return Err("The recording path failed the ownership check.".into());
     }
     let r2_delete = client.post(format!("{R2_API_URL}/v1/objects/delete"))
-        .header("Authorization", format!("Bearer {token}"))
+        .header("Authorization", format!("Bearer {}", service_key()))
         .json(&serde_json::json!({"key": source_path}))
         .send()
         .map_err(|e| format!("Could not delete video from R2: {e}"))?;
@@ -277,7 +280,7 @@ fn delete_processing_recording(app: tauri::AppHandle, job_id: String) -> Result<
     }
     let delete_url = format!("{SUPABASE_URL}/rest/v1/video_processing_jobs?id=eq.{}&user_id=eq.{}",
         urlencoding::encode(&job_id), urlencoding::encode(&user_id));
-    let response = client.delete(&delete_url).header("Authorization", format!("Bearer {token}"))
+    let response = client.delete(&delete_url).header("Authorization", format!("Bearer {}", service_key()))
         .header("apikey", SUPABASE_ANON_KEY).header("Prefer", "return=minimal").send()
         .map_err(|e| format!("Recording file deleted, but job cleanup failed: {e}"))?;
     if !response.status().is_success() { return Err(format!("Recording file deleted, but job cleanup failed ({}).", response.status())); }
@@ -577,7 +580,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     };
     let table = if !local_matches.is_empty() { "match_analyses" } else { "video_processing_jobs" };
     let r = client.post(format!("{SUPABASE_URL}/rest/v1/{table}"))
-        .header("Authorization", format!("Bearer {token}"))
+        .header("Authorization", format!("Bearer {}", service_key()))
         .header("apikey", SUPABASE_ANON_KEY)
         .header("Content-Type", "application/json")
         .header("Prefer", "return=minimal")
