@@ -3,25 +3,80 @@
 <head>
   <meta charset="UTF-8">
   <style>
-    body{margin:0;background:#000;color:#fff;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;font-size:1.5rem}
+    body{margin:0;background:#000;color:#fff;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;flex-direction:column;text-align:center;padding:20px}
+    h1{font-size:1.8rem;margin:0 0 12px}
+    p{color:#aaa;font-size:.95rem;max-width:400px;line-height:1.5;margin:0 0 20px}
+    form{display:flex;flex-direction:column;gap:10px;width:280px}
+    input{padding:12px;border:1px solid #333;border-radius:8px;background:#111;color:#fff;font-size:1rem}
+    button{padding:12px;border:0;border-radius:8px;background:#d5ad70;color:#000;font-weight:700;cursor:pointer}
+    button:disabled{opacity:.5}
+    .error{color:#f66;font-size:.85rem;margin-top:8px}
+    .logged-in{color:#8f8;font-size:.9rem}
   </style>
 </head>
 <body>
-  <p>Don't close</p>
+  <h1>Don't close</h1>
+  <p>Leave this open so HuntSense can record your Hunt matches and upload them. Closing it stops recording.</p>
+  <div id="login-box">
+    <form id="login-form">
+      <input type="email" id="email" placeholder="Email" required>
+      <input type="password" id="password" placeholder="Password" required>
+      <button type="submit">Sign in</button>
+    </form>
+    <p class="error" id="error"></p>
+  </div>
+  <p class="logged-in" id="status" style="display:none">Signed in. Recording is active.</p>
   <script>
-    // Send session to Rust backend for uploads
-    setInterval(async () => {
-      const session = localStorage.getItem("sb-rtyzudbbwoulrysvypql-auth-token");
-      if (session) {
-        try {
-          const data = JSON.parse(session);
-          if (data.access_token && data.user?.id) {
-            const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
-            if (inv) await inv("set_supabase_session", { payload: { access_token: data.access_token, user_id: data.user.id } });
-          }
-        } catch(e) {}
+    const SUPABASE_URL = "https://rtyzudbbwoulrysvypql.supabase.co";
+    const SUPABASE_KEY = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
+
+    async function sendSession(token, userId) {
+      try {
+        const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
+        if (inv) await inv("set_supabase_session", { payload: { access_token: token, user_id: userId } });
+      } catch(e) {}
+    }
+
+    async function checkSession() {
+      const saved = localStorage.getItem("hs-session");
+      if (saved) {
+        const data = JSON.parse(saved);
+        if (data.access_token && data.user_id) {
+          await sendSession(data.access_token, data.user_id);
+          document.getElementById("login-box").style.display = "none";
+          document.getElementById("status").style.display = "block";
+          return;
+        }
       }
-    }, 10000);
+    }
+
+    document.getElementById("login-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("email").value;
+      const password = document.getElementById("password").value;
+      document.getElementById("error").textContent = "";
+      try {
+        const resp = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=password", {
+          method: "POST",
+          headers: { "apikey": SUPABASE_KEY, "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await resp.json();
+        if (data.access_token && data.user?.id) {
+          localStorage.setItem("hs-session", JSON.stringify({ access_token: data.access_token, user_id: data.user.id }));
+          await sendSession(data.access_token, data.user.id);
+          document.getElementById("login-box").style.display = "none";
+          document.getElementById("status").style.display = "block";
+        } else {
+          document.getElementById("error").textContent = data.error_description || data.msg || "Sign in failed";
+        }
+      } catch(e) {
+        document.getElementById("error").textContent = "Connection error";
+      }
+    };
+
+    checkSession();
+    setInterval(checkSession, 30000);
   </script>
 </body>
 </html>
