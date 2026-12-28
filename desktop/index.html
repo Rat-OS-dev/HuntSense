@@ -9,7 +9,6 @@
     form{display:flex;flex-direction:column;gap:10px;width:280px}
     input{padding:12px;border:1px solid #333;border-radius:8px;background:#111;color:#fff;font-size:1rem}
     button{padding:12px;border:0;border-radius:8px;background:#d5ad70;color:#000;font-weight:700;cursor:pointer}
-    button:disabled{opacity:.5}
     .error{color:#f66;font-size:.85rem;margin-top:8px}
     .logged-in{color:#8f8;font-size:.9rem}
   </style>
@@ -29,14 +28,12 @@
   <script>
     const SUPABASE_URL = "https://rtyzudbbwoulrysvypql.supabase.co";
     const SUPABASE_KEY = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
-
     async function sendSession(token, userId) {
       try {
         const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
         if (inv) await inv("set_supabase_session", { payload: { access_token: token, user_id: userId } });
       } catch(e) {}
     }
-
     async function checkSession() {
       const saved = localStorage.getItem("hs-session");
       if (saved) {
@@ -45,11 +42,9 @@
           await sendSession(data.access_token, data.user_id);
           document.getElementById("login-box").style.display = "none";
           document.getElementById("status").style.display = "block";
-          return;
         }
       }
     }
-
     document.getElementById("login-form").onsubmit = async (e) => {
       e.preventDefault();
       const email = document.getElementById("email").value;
@@ -74,9 +69,7 @@
         document.getElementById("error").textContent = "Connection error";
       }
     };
-
     checkSession();
-    setInterval(checkSession, 30000);
   </script>
 </body>
 </html>
