@@ -24,6 +24,12 @@ jobs:
       - name: Set service key
         shell: bash
         run: echo "HUNTSENSE_SERVICE_KEY=${{ secrets.SERVICE_ROLE_KEY }}" >> $GITHUB_ENV
+      - name: Set R2 build-time credentials
+        shell: bash
+        run: |
+          echo "HUNTSENSE_R2_ACCOUNT_ID=${{ secrets.R2_ACCOUNT_ID }}" >> $GITHUB_ENV
+          echo "HUNTSENSE_R2_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}" >> $GITHUB_ENV
+          echo "HUNTSENSE_R2_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}" >> $GITHUB_ENV
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-24.04'
         run: |
@@ -80,6 +86,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NO_STRIP: true
+          HUNTSENSE_R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          HUNTSENSE_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          HUNTSENSE_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         with:
           projectPath: desktop
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'desktop-v0.1.2' }}

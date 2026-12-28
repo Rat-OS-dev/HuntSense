@@ -137,6 +137,8 @@ def create_upload(body: CreateUpload, authorization: str | None = Header(default
     if body.size > PART_SIZE * 10000:
         raise HTTPException(413, "This recording exceeds the R2 multipart upload limit.")
     extension = body.filename.rsplit(".", 1)[-1].lower() if "." in body.filename else "mp4"
+    if not extension.isalnum() or len(extension) > 8:
+        extension = "mp4"
     key = f"{user.id}/recordings/{__import__('uuid').uuid4()}.{extension}"
     try:
         result = r2().create_multipart_upload(
@@ -146,7 +148,7 @@ def create_upload(body: CreateUpload, authorization: str | None = Header(default
         )
         return {"key": key, "upload_id": result["UploadId"], "part_size": PART_SIZE}
     except Exception as exc:
-        raise HTTPException(502, f"Could not start R2 upload: {exc}")
+        raise HTTPException(502, f"Could not start R2 upload ({type(exc).__name__}).")
 
 
 @app.post("/v1/uploads/part-url")
@@ -161,7 +163,7 @@ def part_url(body: PartRequest, authorization: str | None = Header(default=None)
         )
         return {"url": url}
     except Exception as exc:
-        raise HTTPException(502, f"Could not create R2 upload URL: {exc}")
+        raise HTTPException(502, f"Could not create R2 upload URL ({type(exc).__name__}).")
 
 
 @app.post("/v1/uploads/complete")
@@ -182,7 +184,7 @@ def complete_upload(body: CompleteRequest, authorization: str | None = Header(de
         head = r2().head_object(Bucket=R2_BUCKET, Key=key)
         return {"key": key, "size": head["ContentLength"], "etag": result.get("ETag")}
     except Exception as exc:
-        raise HTTPException(502, f"R2 could not complete the upload: {exc}")
+        raise HTTPException(502, f"R2 could not complete the upload ({type(exc).__name__}).")
 
 
 @app.post("/v1/uploads/abort")
@@ -193,7 +195,7 @@ def abort_upload(body: AbortRequest, authorization: str | None = Header(default=
         r2().abort_multipart_upload(Bucket=R2_BUCKET, Key=key, UploadId=body.upload_id)
         return {"ok": True}
     except Exception as exc:
-        raise HTTPException(502, f"Could not abort R2 upload: {exc}")
+        raise HTTPException(502, f"Could not abort R2 upload ({type(exc).__name__}).")
 
 
 @app.post("/v1/objects/signed-url")
@@ -207,7 +209,7 @@ def signed_url(body: ObjectRequest, authorization: str | None = Header(default=N
         url = r2().generate_presigned_url("get_object", Params=params, ExpiresIn=3600)
         return {"url": url}
     except Exception as exc:
-        raise HTTPException(502, f"Could not create video URL: {exc}")
+        raise HTTPException(502, f"Could not create video URL ({type(exc).__name__}).")
 
 
 @app.post("/v1/objects/delete")
@@ -218,4 +220,4 @@ def delete_object(body: ObjectRequest, authorization: str | None = Header(defaul
         r2().delete_object(Bucket=R2_BUCKET, Key=key)
         return {"ok": True}
     except Exception as exc:
-        raise HTTPException(502, f"Could not delete R2 object: {exc}")
+        raise HTTPException(502, f"Could not delete R2 object ({type(exc).__name__}).")
