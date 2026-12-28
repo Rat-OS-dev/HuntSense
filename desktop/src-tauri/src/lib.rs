@@ -374,6 +374,9 @@ fn upload_snapshot(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
     let object_name = format!("{user_id}/recordings/live-{}.mp4", uuid::Uuid::new_v4());
     let host = r2_host();
     let host = host.as_str();
+    if host.is_empty() {
+        return Err("R2 credentials were not provided at build time.".into());
+    }
     let url = format!("https://{host}/huntsense-videos/{object_name}");
     let now = chrono::Utc::now();
     let date = now.format("%Y%m%d").to_string();
@@ -496,6 +499,9 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     // Direct signed R2 PUT (no external s3 crate)
     let host = r2_host();
     let host = host.as_str();
+    if host.is_empty() {
+        return Err("R2 credentials were not provided at build time.".into());
+    }
     let url = format!("https://{host}/huntsense-videos/{object_name}");
     let now = chrono::Utc::now();
     let date = now.format("%Y%m%d").to_string();
