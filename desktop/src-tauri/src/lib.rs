@@ -35,6 +35,20 @@ const SESSION_FILE: &str = "supabase_session.json";
 const R2_API_URL: &str = "https://huntsense-r2-api.onrender.com";
 const R2_PART_SIZE: usize = 64 * 1024 * 1024;
 
+/// R2 credentials are injected at build time and must never be hardcoded in source.
+fn r2_account_id() -> String {
+    option_env!("HUNTSENSE_R2_ACCOUNT_ID").unwrap_or("").to_string()
+}
+fn r2_access_key_id() -> String {
+    option_env!("HUNTSENSE_R2_ACCESS_KEY_ID").unwrap_or("").to_string()
+}
+fn r2_secret_access_key() -> String {
+    option_env!("HUNTSENSE_R2_SECRET_ACCESS_KEY").unwrap_or("").to_string()
+}
+fn r2_host() -> String {
+    format!("{}.r2.cloudflarestorage.com", r2_account_id())
+}
+
 #[derive(Default)]
 struct AuthState {
     access_token: Mutex<Option<String>>,
@@ -66,7 +80,7 @@ pub fn run() {
                     let home = std::env::var("HOME").unwrap_or_default();
                     let autostart_dir = std::path::PathBuf::from(home).join(".config/autostart");
                     let _ = std::fs::create_dir_all(&autostart_dir);
-                    let desktop = format!("[Desktop Entry]\nType=Application\nName=HuntSense\nExec={} --minimized\nX-GNOME-Autostart-enabled=true\n", exe.display());
+                    let desktop = format!("[Desktop Entry]\nType=Application\nName=HuntSense\nExec=\"{}\" --minimized\nX-GNOME-Autostart-enabled=true\n", exe.display());
                     let _ = std::fs::write(autostart_dir.join("huntsense.desktop"), desktop);
                 }
             }
@@ -351,11 +365,15 @@ fn start_background_uploader(app: tauri::AppHandle, video_path: std::path::PathB
 }
 
 fn upload_snapshot(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
+    if r2_account_id().is_empty() || r2_access_key_id().is_empty() || r2_secret_access_key().is_empty() {
+        return Err("R2 credentials were not provided at build time.".into());
+    }
     let state = app.state::<AuthState>();
     let user_id = state.user_id.lock().map_err(|e| e.to_string())?.clone()
         .ok_or("no user")?;
     let object_name = format!("{user_id}/recordings/live-{}.mp4", uuid::Uuid::new_v4());
-    let host = "7827cb4cf3e5b4fef375d7176cbaf1f6.r2.cloudflarestorage.com";
+    let host = r2_host();
+    let host = host.as_str();
     let url = format!("https://{host}/huntsense-videos/{object_name}");
     let now = chrono::Utc::now();
     let date = now.format("%Y%m%d").to_string();
@@ -368,7 +386,7 @@ fn upload_snapshot(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
         "AWS4-HMAC-SHA256\n{datetime}\n{date}/auto/s3/aws4_request\n{}",
         hex::encode(Sha256::digest(canonical.as_bytes()))
     );
-    let secret = "8c777985660c6f8288f825ea0fdec179dcf500e8ee1d9923da1ef47b5b69d321";
+    let secret = r2_secret_access_key();
     let mut mac = Hmac::<Sha256>::new_from_slice(format!("AWS4{secret}").as_bytes()).unwrap();
     mac.update(date.as_bytes());
     let k_date = mac.finalize().into_bytes();
@@ -385,7 +403,8 @@ fn upload_snapshot(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
     mac.update(string_to_sign.as_bytes());
     let signature = hex::encode(mac.finalize().into_bytes());
     let auth = format!(
-        "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
+        "AWS4-HMAC-SHA256 Credential={ak}/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}",
+        ak = r2_access_key_id()
     );
     // Rate limit: ~2 Mbps
     let min_secs = bytes.len() as f64 / 250_000.0;
@@ -408,6 +427,9 @@ fn upload_snapshot(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
+    if r2_account_id().is_empty() || r2_access_key_id().is_empty() || r2_secret_access_key().is_empty() {
+        return Err("R2 credentials were not provided at build time. The recording is kept locally.".into());
+    }
     // Refuse empty recordings
     if let Ok(meta) = std::fs::metadata(path) {
         if meta.len() < 50_000 {
@@ -472,7 +494,8 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     notify(app, "Uploading", &format!("Sending {} MB to HuntSense…", bytes.len() / 1_000_000));
 
     // Direct signed R2 PUT (no external s3 crate)
-    let host = "7827cb4cf3e5b4fef375d7176cbaf1f6.r2.cloudflarestorage.com";
+    let host = r2_host();
+    let host = host.as_str();
     let url = format!("https://{host}/huntsense-videos/{object_name}");
     let now = chrono::Utc::now();
     let date = now.format("%Y%m%d").to_string();
@@ -485,7 +508,7 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         "AWS4-HMAC-SHA256\n{datetime}\n{date}/auto/s3/aws4_request\n{}",
         hex::encode(Sha256::digest(canonical.as_bytes()))
     );
-    let secret = "8c777985660c6f8288f825ea0fdec179dcf500e8ee1d9923da1ef47b5b69d321";
+    let secret = r2_secret_access_key();
     let mut mac = Hmac::<Sha256>::new_from_slice(format!("AWS4{secret}").as_bytes()).unwrap();
     mac.update(date.as_bytes());
     let k_date = mac.finalize().into_bytes();
@@ -502,7 +525,8 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
     mac.update(string_to_sign.as_bytes());
     let signature = hex::encode(mac.finalize().into_bytes());
     let auth = format!(
-        "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
+        "AWS4-HMAC-SHA256 Credential={ak}/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}",
+        ak = r2_access_key_id()
     );
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(900))
@@ -547,7 +571,8 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
             mm.update(msts.as_bytes());
             let msig = hex::encode(mm.finalize().into_bytes());
             let mauth = format!(
-                "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={msig}"
+                "AWS4-HMAC-SHA256 Credential={ak}/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={msig}",
+                ak = r2_access_key_id()
             );
             let _ = client.put(&murl)
                 .header("Host", host)
@@ -672,22 +697,30 @@ fn diag(app: &tauri::AppHandle, level: &str, msg: &str) {
 /// Upload the private diag log to R2 so it can be reviewed for debugging.
 /// Path: diag/{user_id}/latest.log  (private, not public)
 fn upload_diag_log(app: &tauri::AppHandle) {
-    let Some(token) = app.state::<AuthState>().access_token.lock().ok().and_then(|g| g.clone()) else { return };
+    if r2_account_id().is_empty() || r2_access_key_id().is_empty() || r2_secret_access_key().is_empty() {
+        return;
+    }
+    // Diagnostics are only uploaded for a signed-in user, and never with embedded credentials.
+    let Some(_token) = app.state::<AuthState>().access_token.lock().ok().and_then(|g| g.clone()) else { return };
     let Some(user_id) = app.state::<AuthState>().user_id.lock().ok().and_then(|g| g.clone()) else { return };
+    if r2_account_id().is_empty() || r2_access_key_id().is_empty() || r2_secret_access_key().is_empty() {
+        return;
+    }
     let path = log_dir(app).join("diag.log");
     let Ok(bytes) = std::fs::read(&path) else { return };
     if bytes.is_empty() { return; }
     // Keep only last 64KB to avoid huge uploads
     let slice = if bytes.len() > 65536 { &bytes[bytes.len()-65536..] } else { &bytes[..] };
 
-    let host = "7827cb4cf3e5b4fef375d7176cbaf1f6.r2.cloudflarestorage.com";
+    let host = r2_host();
+    let host = host.as_str();
     let key = format!("diag/{user_id}/latest.log");
     let url = format!("https://{host}/huntsense-videos/{key}");
     let now = chrono::Utc::now();
     let date = now.format("%Y%m%d").to_string();
     let datetime = now.format("%Y%m%dT%H%M%SZ").to_string();
     let payload_hash = hex::encode(Sha256::digest(slice));
-    let secret = "8c777985660c6f8288f825ea0fdec179dcf500e8ee1d9923da1ef47b5b69d321";
+    let secret = r2_secret_access_key();
     let canonical = format!(
         "PUT\n/huntsense-videos/{key}\n\nhost:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{datetime}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload_hash}"
     );
@@ -711,7 +744,8 @@ fn upload_diag_log(app: &tauri::AppHandle) {
     mac.update(string_to_sign.as_bytes());
     let signature = hex::encode(mac.finalize().into_bytes());
     let auth = format!(
-        "AWS4-HMAC-SHA256 Credential=27d2fddf6faf8e70c2558916b8667899/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}"
+        "AWS4-HMAC-SHA256 Credential={ak}/{date}/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}",
+        ak = r2_access_key_id()
     );
     let client = reqwest::blocking::Client::new();
     let _ = client.put(&url)
@@ -1058,7 +1092,6 @@ fn find_game_log() -> Option<std::path::PathBuf> {
     }
 
     // Fallback: Steam libraries, Proton compatdata, common locations
-    let home = std::env::var("HOME").unwrap_or_default();
     let roots = [
         format!("{home}/.steam/steam/steamapps/common"),
         format!("{home}/.local/share/Steam/steamapps/common"),

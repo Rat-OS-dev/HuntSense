@@ -187,7 +187,7 @@ def analyze_match(match_row, track_zombies):
         cut_clip(compressed_video, fight["start_sec"], fight["end_sec"], clip_file)
         uploaded = ai_client.files.upload(file=clip_file)
         resp = ai_client.models.generate_content(
-            model="gemini-3.8-flash",
+            model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
             contents=[uploaded, "In 1 short sentence, state the biggest tactical or crosshair mistake in this Hunt: Showdown fight clip."]
         )
         fight["notes"] = resp.text.strip()
@@ -215,12 +215,16 @@ def analyze_match(match_row, track_zombies):
 def main_loop():
     print("HuntSense Linux Worker running. Checking Admin Master Scanner toggle...")
     while True:
-        settings = supabase.table("system_settings").select("*").eq("id", 1).single().execute().data
-        if settings and settings.get("scanner_enabled"):
-            pending = supabase.table("match_analyses").select("*").eq("status", "pending").limit(1).execute().data
-            if pending:
-                analyze_match(pending[0], settings.get("track_close_zombies", False))
-                continue
+        try:
+            settings = supabase.table("system_settings").select("*").eq("id", 1).single().execute().data
+            if settings and settings.get("scanner_enabled"):
+                pending = supabase.table("match_analyses").select("*").eq("status", "pending").limit(1).execute().data
+                if pending:
+                    analyze_match(pending[0], settings.get("track_close_zombies", False))
+                    continue
+        except Exception:
+            import logging
+            logging.getLogger("huntsense-scanner").exception("Scanner loop error")
         time.sleep(5)
 
 if __name__ == "__main__":

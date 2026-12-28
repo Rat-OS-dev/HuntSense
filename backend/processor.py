@@ -21,9 +21,10 @@ GEMINI_API_KEY=os.getenv("GEMINI_API_KEY")
 ai_client=genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # Cloudflare R2
-R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "7827cb4cf3e5b4fef375d7176cbaf1f6")
-R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "27d2fddf6faf8e70c2558916b8667899")
-R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "8c777985660c6f8288f825ea0fdec179dcf500e8ee1d9923da1ef47b5b69d321")
+# R2 credentials must come from the environment. Never hardcode secrets here.
+R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID")
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID")
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY")
 R2_BUCKET = os.getenv("R2_BUCKET", "huntsense-videos")
 
 def r2_client():
@@ -419,7 +420,16 @@ def main():
             result=supabase.table("video_processing_jobs").select("*").eq("status","queued").order("created_at").limit(1).execute()
             if not result.data:
                 stuck=supabase.table("video_processing_jobs").select("*").eq("status","processing").order("created_at").limit(5).execute()
+                from datetime import datetime, timezone, timedelta
+                cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
                 for job in stuck.data or []:
+                    created = job.get("created_at")
+                    try:
+                        ts = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+                    except Exception:
+                        continue
+                    if ts > cutoff:
+                        continue  # still in progress, not stuck
                     # Reset stuck processing jobs so they get retried
                     supabase.table("video_processing_jobs").update({"status":"queued"}).eq("id", job["id"]).execute()
                     log.info("Reset stuck processing job %s to queued", job["id"])
