@@ -731,7 +731,7 @@ fn upload_diag_log(app: &tauri::AppHandle) {
     let Ok(bytes) = std::fs::read(&path) else { return };
     if bytes.is_empty() { return; }
     // Keep only last 64KB to avoid huge uploads
-    let slice = if bytes.len() > 262144 { &bytes[bytes.len()-262144..] } else { &bytes[..] };
+    let slice = if bytes.len() > 65536 { &bytes[bytes.len()-65536..] } else { &bytes[..] };
 
     let host = r2_host();
     let host = host.as_str();
@@ -1488,4 +1488,5 @@ fn stream_window_frames(
 fn hunt_game_running() -> bool {
     hunt_game_pid().is_some()
 }
+
 
