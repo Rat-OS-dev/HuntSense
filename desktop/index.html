@@ -9,14 +9,17 @@
     form{display:flex;flex-direction:column;gap:10px;width:280px}
     input{padding:12px;border:1px solid #333;border-radius:8px;background:#111;color:#fff;font-size:1rem}
     button{padding:12px;border:0;border-radius:8px;background:#d5ad70;color:#000;font-weight:700;cursor:pointer}
+    button:disabled{opacity:.5}
     .error{color:#f66;font-size:.85rem;margin-top:8px}
     .logged-in{color:#8f8;font-size:.9rem}
+    #main-screen{display:none}
+    #login-screen{display:flex;flex-direction:column;align-items:center}
   </style>
 </head>
 <body>
-  <h1>Don't close</h1>
-  <p>Leave this open so HuntSense can record your Hunt matches and upload them. Closing it stops recording.</p>
-  <div id="login-box">
+  <div id="login-screen">
+    <h1>Sign in</h1>
+    <p>Sign in so HuntSense knows where to upload your matches.</p>
     <form id="login-form">
       <input type="email" id="email" placeholder="Email" required>
       <input type="password" id="password" placeholder="Password" required>
@@ -24,32 +27,48 @@
     </form>
     <p class="error" id="error"></p>
   </div>
-  <p class="logged-in" id="status" style="display:none">Signed in. Recording is active.</p>
+  <div id="main-screen">
+    <h1>Don't close</h1>
+    <p>Leave this open so HuntSense can record your Hunt matches and upload them. Closing it stops recording.</p>
+    <p class="logged-in">Signed in. Recording is active.</p>
+  </div>
   <script>
     const SUPABASE_URL = "https://rtyzudbbwoulrysvypql.supabase.co";
     const SUPABASE_KEY = "sb_publishable_kbK6j2X2JxNs9YE8VSBaSw_3co8Kh8C";
+
     async function sendSession(token, userId) {
       try {
         const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
         if (inv) await inv("set_supabase_session", { payload: { access_token: token, user_id: userId } });
       } catch(e) {}
     }
+
+    function showMain() {
+      document.getElementById("login-screen").style.display = "none";
+      document.getElementById("main-screen").style.display = "flex";
+    }
+
     async function checkSession() {
       const saved = localStorage.getItem("hs-session");
       if (saved) {
-        const data = JSON.parse(saved);
-        if (data.access_token && data.user_id) {
-          await sendSession(data.access_token, data.user_id);
-          document.getElementById("login-box").style.display = "none";
-          document.getElementById("status").style.display = "block";
-        }
+        try {
+          const data = JSON.parse(saved);
+          if (data.access_token && data.user_id) {
+            await sendSession(data.access_token, data.user_id);
+            showMain();
+            return true;
+          }
+        } catch(e) {}
       }
+      return false;
     }
+
     document.getElementById("login-form").onsubmit = async (e) => {
       e.preventDefault();
       const email = document.getElementById("email").value;
       const password = document.getElementById("password").value;
       document.getElementById("error").textContent = "";
+      document.querySelector("button").disabled = true;
       try {
         const resp = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=password", {
           method: "POST",
@@ -60,15 +79,16 @@
         if (data.access_token && data.user?.id) {
           localStorage.setItem("hs-session", JSON.stringify({ access_token: data.access_token, user_id: data.user.id }));
           await sendSession(data.access_token, data.user.id);
-          document.getElementById("login-box").style.display = "none";
-          document.getElementById("status").style.display = "block";
+          showMain();
         } else {
           document.getElementById("error").textContent = data.error_description || data.msg || "Sign in failed";
         }
       } catch(e) {
         document.getElementById("error").textContent = "Connection error";
       }
+      document.querySelector("button").disabled = false;
     };
+
     checkSession();
   </script>
 </body>
