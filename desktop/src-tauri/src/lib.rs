@@ -551,8 +551,15 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
             .body(bytes.clone())
             .send() {
             Ok(resp) if resp.status().is_success() => { ok = true; break; }
-            Ok(resp) => { last_err = format!("R2 rejected ({})", resp.status()); }
-            Err(e) => { last_err = format!("R2 upload failed: {e}"); }
+            Ok(resp) => { 
+                let body = resp.text().unwrap_or_default();
+                last_err = format!("R2 rejected ({})", resp.status()); 
+                diag(app, "ERROR", &format!("R2 rejected: status={} body={}", resp.status(), &body[..body.len().min(300)]));
+            }
+            Err(e) => { 
+                last_err = format!("R2 upload failed: {e}"); 
+                diag(app, "ERROR", &format!("R2 upload error: {}", e));
+            }
         }
         if attempt < 2 { thread::sleep(Duration::from_secs(30)); }
     }
@@ -619,7 +626,9 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .send()
         .map_err(|e| format!("Uploaded but queue failed: {e}"))?;
     if !r.status().is_success() {
-        return Err(format!("Uploaded but queue failed ({}).", r.status()));
+        let body = r.text().unwrap_or_default();
+        diag(app, "ERROR", &format!("queue insert failed: status={} body={}", r.status(), &body[..body.len().min(500)]));
+        return Err(format!("Uploaded but queue failed ({}): {}", r.status(), &body[..body.len().min(200)]));
     }
 
     let _ = std::fs::remove_file(&upload_path);
@@ -663,6 +672,12 @@ fn session_header(app: &tauri::AppHandle) -> String {
 }
 
 fn diag(app: &tauri::AppHandle, level: &str, msg: &str) {
+    // Add session context for errors
+    let session_info = if level == "ERROR" {
+        let has_token = app.state::<AuthState>().access_token.lock().map(|g| g.is_some()).unwrap_or(false);
+        let user_id = app.state::<AuthState>().user_id.lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| "none".into());
+        format!(" [session: token={} user={}]", has_token, &user_id[..user_id.len().min(8)])
+    } else { String::new() };
     let dir = log_dir(app);
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("diag.log");
@@ -716,7 +731,7 @@ fn upload_diag_log(app: &tauri::AppHandle) {
     let Ok(bytes) = std::fs::read(&path) else { return };
     if bytes.is_empty() { return; }
     // Keep only last 64KB to avoid huge uploads
-    let slice = if bytes.len() > 65536 { &bytes[bytes.len()-65536..] } else { &bytes[..] };
+    let slice = if bytes.len() > 262144 { &bytes[bytes.len()-262144..] } else { &bytes[..] };
 
     let host = r2_host();
     let host = host.as_str();
@@ -1473,3 +1488,4 @@ fn stream_window_frames(
 fn hunt_game_running() -> bool {
     hunt_game_pid().is_some()
 }
+
