@@ -1503,5 +1503,3 @@ fn trigger_upload_and_restart(app: tauri::AppHandle) -> Result<(), String> {
     // This just signals to rotate the recording
     Ok(())
 }
-
-}
