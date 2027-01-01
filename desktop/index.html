@@ -11,7 +11,9 @@
     button{padding:12px 24px;border:0;border-radius:8px;background:#d5ad70;color:#000;font-weight:700;cursor:pointer;margin:8px}
     button:disabled{opacity:.5}
     .error{color:#f66;font-size:.85rem;margin-top:8px}
-    .logged-in{color:#8f8;font-size:.9rem}
+    .status{font-size:1.1rem;margin:15px 0;padding:10px 20px;border-radius:8px;background:#111}
+    .status.recording{background:#1a3a1a;color:#8f8}
+    .status.waiting{background:#1a1a1a;color:#888}
     #main-screen{display:none;flex-direction:column;align-items:center}
     #login-screen{display:flex;flex-direction:column;align-items:center}
     #uploads{width:100%;max-width:400px;margin-top:20px}
@@ -35,7 +37,7 @@
   <div id="main-screen">
     <h1>Don't close</h1>
     <p>Leave this open so HuntSense can record your Hunt matches and upload them.</p>
-    <p class="logged-in">Signed in. Recording is active.</p>
+    <div id="status" class="status waiting">Waiting for Hunt...</div>
     <button id="upload-btn" onclick="triggerUpload()">Upload & Start New</button>
     <div id="uploads"></div>
   </div>
@@ -53,6 +55,7 @@
     function showMain() {
       document.getElementById("login-screen").style.display = "none";
       document.getElementById("main-screen").style.display = "flex";
+      startStatusCheck();
     }
 
     async function checkSession() {
@@ -99,15 +102,29 @@
     async function triggerUpload() {
       const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
       if (inv) {
-        try {
-          await inv("trigger_upload_and_restart");
-        } catch(e) {
-          console.error(e);
-        }
+        try { await inv("trigger_upload_and_restart"); } catch(e) {}
       }
     }
 
-    // Listen for upload progress
+    function startStatusCheck() {
+      setInterval(async () => {
+        const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
+        if (inv) {
+          try {
+            const running = await inv("hunt_game_running");
+            const status = document.getElementById("status");
+            if (running) {
+              status.textContent = "Hunt detected - Recording";
+              status.className = "status recording";
+            } else {
+              status.textContent = "Waiting for Hunt...";
+              status.className = "status waiting";
+            }
+          } catch(e) {}
+        }
+      }, 2000);
+    }
+
     if (window.__TAURI__?.event?.listen) {
       window.__TAURI__.event.listen("upload-progress", (event) => {
         const { id, name, progress } = event.payload;
@@ -120,9 +137,7 @@
           document.getElementById("uploads").appendChild(item);
         }
         item.querySelector(".progress-fill").style.width = progress + "%";
-        if (progress >= 100) {
-          setTimeout(() => item.remove(), 2000);
-        }
+        if (progress >= 100) setTimeout(() => item.remove(), 2000);
       });
     }
 
