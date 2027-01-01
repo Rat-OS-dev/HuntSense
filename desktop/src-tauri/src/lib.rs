@@ -781,7 +781,10 @@ fn upload_diag_log(app: &tauri::AppHandle) {
 
 fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
     diag(app, "NOTIFY", &format!("{} | {}", title, body));
-    // Notifications disabled
+    // Only show Hunt detected notification
+    if title == "Hunt: Showdown detected" {
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
 }
 
 fn hunt_game_pids() -> Vec<Pid> {
@@ -1488,5 +1491,6 @@ fn stream_window_frames(
 fn hunt_game_running() -> bool {
     hunt_game_pid().is_some()
 }
+
 
 
