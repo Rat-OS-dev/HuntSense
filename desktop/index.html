@@ -8,12 +8,17 @@
     p{color:#aaa;font-size:.95rem;max-width:400px;line-height:1.5;margin:0 0 20px}
     form{display:flex;flex-direction:column;gap:10px;width:280px}
     input{padding:12px;border:1px solid #333;border-radius:8px;background:#111;color:#fff;font-size:1rem}
-    button{padding:12px;border:0;border-radius:8px;background:#d5ad70;color:#000;font-weight:700;cursor:pointer}
+    button{padding:12px 24px;border:0;border-radius:8px;background:#d5ad70;color:#000;font-weight:700;cursor:pointer;margin:8px}
     button:disabled{opacity:.5}
     .error{color:#f66;font-size:.85rem;margin-top:8px}
     .logged-in{color:#8f8;font-size:.9rem}
-    #main-screen{display:none}
+    #main-screen{display:none;flex-direction:column;align-items:center}
     #login-screen{display:flex;flex-direction:column;align-items:center}
+    #uploads{width:100%;max-width:400px;margin-top:20px}
+    .upload-item{background:#111;border-radius:8px;padding:12px;margin:8px 0;text-align:left}
+    .upload-name{font-size:.85rem;color:#aaa;margin-bottom:6px}
+    .progress-bar{height:8px;background:#333;border-radius:4px;overflow:hidden}
+    .progress-fill{height:100%;background:#83a77b;width:0%;transition:width .3s}
   </style>
 </head>
 <body>
@@ -29,8 +34,10 @@
   </div>
   <div id="main-screen">
     <h1>Don't close</h1>
-    <p>Leave this open so HuntSense can record your Hunt matches and upload them. Closing it stops recording.</p>
+    <p>Leave this open so HuntSense can record your Hunt matches and upload them.</p>
     <p class="logged-in">Signed in. Recording is active.</p>
+    <button id="upload-btn" onclick="triggerUpload()">Upload & Start New</button>
+    <div id="uploads"></div>
   </div>
   <script>
     const SUPABASE_URL = "https://rtyzudbbwoulrysvypql.supabase.co";
@@ -68,7 +75,7 @@
       const email = document.getElementById("email").value;
       const password = document.getElementById("password").value;
       document.getElementById("error").textContent = "";
-      document.querySelector("button").disabled = true;
+      document.querySelector("#login-form button").disabled = true;
       try {
         const resp = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=password", {
           method: "POST",
@@ -86,8 +93,38 @@
       } catch(e) {
         document.getElementById("error").textContent = "Connection error";
       }
-      document.querySelector("button").disabled = false;
+      document.querySelector("#login-form button").disabled = false;
     };
+
+    async function triggerUpload() {
+      const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
+      if (inv) {
+        try {
+          await inv("trigger_upload_and_restart");
+        } catch(e) {
+          console.error(e);
+        }
+      }
+    }
+
+    // Listen for upload progress
+    if (window.__TAURI__?.event?.listen) {
+      window.__TAURI__.event.listen("upload-progress", (event) => {
+        const { id, name, progress } = event.payload;
+        let item = document.getElementById("upload-" + id);
+        if (!item) {
+          item = document.createElement("div");
+          item.id = "upload-" + id;
+          item.className = "upload-item";
+          item.innerHTML = `<div class="upload-name">${name}</div><div class="progress-bar"><div class="progress-fill"></div></div>`;
+          document.getElementById("uploads").appendChild(item);
+        }
+        item.querySelector(".progress-fill").style.width = progress + "%";
+        if (progress >= 100) {
+          setTimeout(() => item.remove(), 2000);
+        }
+      });
+    }
 
     checkSession();
   </script>
