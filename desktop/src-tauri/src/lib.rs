@@ -791,7 +791,11 @@ fn hunt_game_pids() -> Vec<Pid> {
     system.refresh_processes();
     system.processes().iter().filter_map(|(pid, process)| {
         let name = process.name().to_ascii_lowercase();
-        if name == "huntgame.exe" || name == "huntgame" || name.contains("huntgame") {
+        let cmd = process.cmd().join(" ").to_ascii_lowercase();
+        // Match Hunt process names on Windows and Linux/Proton
+        if name == "huntgame.exe" || name == "huntgame" || name.contains("huntgame")
+            || name.contains("hunt") && (name.contains("game") || name.contains("showdown"))
+            || cmd.contains("huntgame") || cmd.contains("hunt: showdown") {
             Some(*pid)
         } else {
             None
@@ -1504,5 +1508,6 @@ fn trigger_upload_and_restart(app: tauri::AppHandle) -> Result<(), String> {
     });
     Ok(())
 }
+
 
 
