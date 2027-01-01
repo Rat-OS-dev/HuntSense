@@ -783,10 +783,7 @@ fn upload_diag_log(app: &tauri::AppHandle) {
 
 fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
     diag(app, "NOTIFY", &format!("{} | {}", title, body));
-    // Only show Hunt detected notification
-    if title == "Hunt: Showdown detected" {
-        let _ = app.notification().builder().title(title).body(body).show();
-    }
+    let _ = app.notification().builder().title(title).body(body).show();
 }
 
 fn hunt_game_pids() -> Vec<Pid> {
@@ -1503,3 +1500,4 @@ fn trigger_upload_and_restart(app: tauri::AppHandle) -> Result<(), String> {
     // This just signals to rotate the recording
     Ok(())
 }
+
