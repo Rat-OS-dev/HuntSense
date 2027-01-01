@@ -1492,6 +1492,7 @@ fn stream_window_frames(
 #[tauri::command]
 fn hunt_game_running() -> bool {
     hunt_game_pid().is_some()
+}
 
 #[tauri::command]
 fn trigger_upload_and_restart(app: tauri::AppHandle) -> Result<(), String> {
@@ -1504,4 +1505,3 @@ fn trigger_upload_and_restart(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 }
-
