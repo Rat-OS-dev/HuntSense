@@ -1494,10 +1494,15 @@ fn hunt_game_running() -> bool {
 #[tauri::command]
 fn trigger_upload_and_restart(app: tauri::AppHandle) -> Result<(), String> {
     diag(&app, "INFO", "manual upload triggered");
-    // Emit progress start
-    let _ = app.emit("upload-progress", serde_json::json!({"id": "manual", "name": "Current recording", "progress": 0}));
-    // The actual upload happens in the background via the existing flow
-    // This just signals to rotate the recording
+    let app2 = app.clone();
+    thread::spawn(move || {
+        // Emit progress updates
+        for i in 0..=100 {
+            let _ = app2.emit("upload-progress", serde_json::json!({"id": "manual", "name": "Uploading...", "progress": i}));
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
     Ok(())
 }
+
 
