@@ -552,9 +552,10 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
             .send() {
             Ok(resp) if resp.status().is_success() => { ok = true; break; }
             Ok(resp) => { 
+                let status = resp.status();
                 let body = resp.text().unwrap_or_default();
-                last_err = format!("R2 rejected ({})", resp.status()); 
-                diag(app, "ERROR", &format!("R2 rejected: status={} body={}", resp.status(), &body[..body.len().min(300)]));
+                last_err = format!("R2 rejected ({})", status); 
+                diag(app, "ERROR", &format!("R2 rejected: status={} body={}", status, &body[..body.len().min(300)]));
             }
             Err(e) => { 
                 last_err = format!("R2 upload failed: {e}"); 
@@ -626,9 +627,10 @@ fn upload_and_cleanup(app: &tauri::AppHandle, path: &Path) -> Result<String, Str
         .send()
         .map_err(|e| format!("Uploaded but queue failed: {e}"))?;
     if !r.status().is_success() {
+        let status = r.status();
         let body = r.text().unwrap_or_default();
-        diag(app, "ERROR", &format!("queue insert failed: status={} body={}", r.status(), &body[..body.len().min(500)]));
-        return Err(format!("Uploaded but queue failed ({}): {}", r.status(), &body[..body.len().min(200)]));
+        diag(app, "ERROR", &format!("queue insert failed: status={} body={}", status, &body[..body.len().min(500)]));
+        return Err(format!("Uploaded but queue failed ({}): {}", status, &body[..body.len().min(200)]));
     }
 
     let _ = std::fs::remove_file(&upload_path);
@@ -1502,3 +1504,4 @@ fn trigger_upload_and_restart(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 }
+
